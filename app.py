@@ -1914,24 +1914,69 @@ def vista_cambio_password_obligatorio():
                 nh = hashear_password(nueva); escribir("UPDATE usuarios SET password=?,debe_cambiar_password=0 WHERE id=?", (nh, usuario["id"]))
                 st.session_state["user"]["debe_cambiar_password"], st.session_state["user"]["password"] = 0, nh; auditar(usuario["usuario"], "Cambio pwd obligatorio"); st.rerun()
 def vista_mi_cuenta():
-    st.title("Mi cuenta"); usuario = st.session_state["user"]; inicial = (usuario["nombres"] or "?")[0].upper()
-    st.markdown(f'<div class="perfil-bloque"><div class="perfil-hero" style="margin-bottom:0;"><div class="hero-avatar">{inicial}</div><div class="hero-info"><div class="hero-nombre">{usuario["nombres"]}</div><div class="hero-meta">Usuario: {usuario["usuario"]} &nbsp;|&nbsp; Rol: {usuario["rol"]}</div><div class="hero-meta">Ultimo login: {usuario.get("ultimo_login") or "Nunca"}</div></div></div></div>', unsafe_allow_html=True)
+    st.title("Mi cuenta")
+    usuario = st.session_state["user"]
+    inicial = (usuario["nombres"] or "?")[0].upper()
+    st.markdown(
+        f'<div class="perfil-bloque"><div class="perfil-hero" style="margin-bottom:0;">'
+        f'<div class="hero-avatar">{inicial}</div>'
+        f'<div class="hero-info"><div class="hero-nombre">{usuario["nombres"]}</div>'
+        f'<div class="hero-meta">Usuario: {usuario["usuario"]} &nbsp;|&nbsp; Rol: {usuario["rol"]}</div>'
+        f'<div class="hero-meta">Ultimo login: {usuario.get("ultimo_login") or "Nunca"}</div>'
+        f'</div></div></div>',
+        unsafe_allow_html=True,
+    )
+
     if usuario["rol"] == "Auxiliar":
-        df_s = leer_df("SELECT g.nombre AS grado,s.nombre AS seccion,t.nombre AS turno FROM auxiliar_secciones a JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE a.usuario_id=? ORDER BY g.nombre,s.nombre", (usuario["id"],))
-        st.markdown("---"); st.subheader("Mis secciones asignadas"); (st.warning("No tienes secciones asignadas.") if df_s.empty else st.dataframe(df_s, width='stretch'))
-    st.markdown("---"); st.subheader("Mi actividad reciente")
-    df_act = leer_df("SELECT accion,fecha FROM auditoria WHERE usuario=? ORDER BY id DESC LIMIT 10", (usuario["usuario"],))
-    (st.info("Sin actividad.") if df_act.empty else st.dataframe(df_act, width='stretch'))
-    st.markdown("---"); st.subheader("Cambiar contraseña")
-    with st.form("cambiar_mi_pwd"):
-        act, nue, conf = st.text_input("Contraseña actual", type="password"), st.text_input("Nueva contraseña", type="password"), st.text_input("Confirmar nueva contraseña", type="password")
-        if st.form_submit_button("Cambiar contraseña", type="primary"):
-            if not verificar_password(act, usuario["password"]): st.error("Contraseña actual incorrecta.")
-            elif len(nue) < 6: st.error("Minimo 6 caracteres.")
-            elif nue != conf: st.error("No coinciden.")
-            else: nh = hashear_password(nue); escribir("UPDATE usuarios SET password=? WHERE id=?", (nh, usuario["id"])); st.session_state["user"]["password"] = nh; auditar(usuario["usuario"], "Cambio su contraseña"); st.success("Contraseña actualizada.")
+        df_s = leer_df(
+            "SELECT g.nombre AS grado,s.nombre AS seccion,t.nombre AS turno "
+            "FROM auxiliar_secciones a JOIN secciones s ON a.seccion_id=s.id "
+            "JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id "
+            "WHERE a.usuario_id=? ORDER BY g.nombre,s.nombre",
+            (usuario["id"],),
+        )
+        st.markdown("---")
+        st.subheader("Mis secciones asignadas")
+        if df_s.empty:
+            st.warning("No tienes secciones asignadas.")
+        else:
+            st.dataframe(df_s, width="stretch")
+
     st.markdown("---")
-    if st.button("Cerrar sesion"): cerrar_sesion(); st.rerun()
+    st.subheader("Mi actividad reciente")
+    df_act = leer_df(
+        "SELECT accion,fecha FROM auditoria WHERE usuario=? ORDER BY id DESC LIMIT 10",
+        (usuario["usuario"],),
+    )
+    if df_act.empty:
+        st.info("Sin actividad.")
+    else:
+        st.dataframe(df_act, width="stretch")
+
+    st.markdown("---")
+    st.subheader("Cambiar contraseña")
+    with st.form("cambiar_mi_pwd"):
+        act = st.text_input("Contraseña actual", type="password")
+        nue = st.text_input("Nueva contraseña", type="password")
+        conf = st.text_input("Confirmar nueva contraseña", type="password")
+        if st.form_submit_button("Cambiar contraseña", type="primary"):
+            if not verificar_password(act, usuario["password"]):
+                st.error("Contraseña actual incorrecta.")
+            elif len(nue) < 6:
+                st.error("Minimo 6 caracteres.")
+            elif nue != conf:
+                st.error("No coinciden.")
+            else:
+                nh = hashear_password(nue)
+                escribir("UPDATE usuarios SET password=? WHERE id=?", (nh, usuario["id"]))
+                st.session_state["user"]["password"] = nh
+                auditar(usuario["usuario"], "Cambio su contraseña")
+                st.success("Contraseña actualizada.")
+
+    st.markdown("---")
+    if st.button("Cerrar sesion"):
+        cerrar_sesion()
+        st.rerun()
 def obtener_opciones_por_rol(usuario):
     return {"Admin": ["Puerta", "Bloqueados", "Panel Direccion", "Reportes", "Alumnos", "Grados y Secciones", "Carnets", "Dias especiales", "Ventanas", "Justificaciones y Permisos", "Mantenimiento Datos", "Usuarios", "Backup", "Auditoria", "Mi cuenta"], "Direccion": ["Panel Direccion", "Bloqueados", "Reportes", "Alumnos", "Carnets", "Dias especiales", "Justificaciones y Permisos", "Mi cuenta"], "Auxiliar": ["Puerta", "Bloqueados", "Justificaciones y Permisos", "Reportes", "Mi cuenta"]}.get(usuario["rol"], ["Mi cuenta"])
 RUTAS = {"Puerta": vista_puerta, "Bloqueados": vista_bloqueados, "Panel Direccion": vista_panel_direccion, "Reportes": vista_reportes, "Alumnos": vista_alumnos, "Grados y Secciones": vista_grados_secciones, "Carnets": vista_carnets, "Dias especiales": vista_dias_especiales, "Ventanas": vista_ventanas, "Usuarios": vista_usuarios, "Backup": vista_backup, "Auditoria": vista_auditoria, "Mi cuenta": vista_mi_cuenta, "Justificaciones y Permisos": vista_justificaciones_permisos, "Mantenimiento Datos": vista_mantenimiento_datos}
