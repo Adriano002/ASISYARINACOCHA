@@ -1141,39 +1141,143 @@ def vista_bloqueados():
         else: liberar_bloqueo(al["id"], usuario, motivo.strip()); st.toast(f"Alumno {al['nombres']} desbloqueado."); _reset_selector(clave, "bloq_al_sel_id"); st.rerun()
     if st.button("Cancelar", key=f"bloq_cancel_{al['id']}"): _reset_selector(clave, "bloq_al_sel_id"); st.rerun()
 def vista_panel_direccion():
-    import plotly.express as px, pandas as pd; from datetime import datetime, timedelta
-    try: _control_faltas()
-    except Exception as e: log.warning(f"No se pudieron procesar faltas: {e}")
-    st.title("Panel de Dirección - Inteligencia de Datos"); fecha, turnos_info = hoy_str(), _turnos_para_panel()
-    if not turnos_info: st.info("No hay turnos configurados."); return
-    etiquetas = [f"{i['turno']['nombre']} ({'EN CURSO' if i['estado'] == 'activo' else 'CERRADO'})" for i in turnos_info]
-    sel = st.radio("Turno", etiquetas, horizontal=True, key="panel_dir_turno", label_visibility="collapsed")
-    info = turnos_info[etiquetas.index(sel)]; turno, ventana, estado = info["turno"], info["ventana"], info["estado"]
-    (st.success(f"Turno **{turno['nombre']}** en curso — ventana: {ventana['nombre']} ({ventana['hora_apertura']} a {ventana['hora_cierre']})") if estado == "activo" else st.info(f"Turno **{turno['nombre']}** ya cerro — ventana: {ventana['nombre']}"))
-    if st.button("Actualizar Datos", key="refresh_panel"): procesar_faltas_parciales(); st.rerun()
-    st.subheader(f"Análisis Visual del Turno {turno['nombre']}"); m, cmap = metricas_dia_turno(fecha, turno["id"]), {"Puntuales": "#43A047", "Tardanzas": "#F59E0B", "Faltas": "#E53935"}
+    from datetime import datetime, timedelta
+    import pandas as pd
+    import plotly.express as px
+
+    try:
+        _control_faltas()
+    except Exception as e:
+        log.warning(f"No se pudieron procesar faltas: {e}")
+
+    st.title("Panel de Dirección - Inteligencia de Datos")
+    fecha = hoy_str()
+    turnos_info = _turnos_para_panel()
+
+    if not turnos_info:
+        st.info("No hay turnos configurados.")
+        return
+
+    etiquetas = [
+        f"{i['turno']['nombre']} ({'EN CURSO' if i['estado'] == 'activo' else 'CERRADO'})"
+        for i in turnos_info
+    ]
+    sel = st.radio(
+        "Turno",
+        etiquetas,
+        horizontal=True,
+        key="panel_dir_turno",
+        label_visibility="collapsed",
+    )
+    info = turnos_info[etiquetas.index(sel)]
+    turno, ventana, estado = info["turno"], info["ventana"], info["estado"]
+
+    if estado == "activo":
+        st.success(
+            f"Turno **{turno['nombre']}** en curso — ventana: {ventana['nombre']} "
+            f"({ventana['hora_apertura']} a {ventana['hora_cierre']})"
+        )
+    else:
+        st.info(f"Turno **{turno['nombre']}** ya cerro — ventana: {ventana['nombre']}")
+
+    if st.button("Actualizar Datos", key="refresh_panel"):
+        procesar_faltas_parciales()
+        st.rerun()
+
+    st.subheader(f"Análisis Visual del Turno {turno['nombre']}")
+    m = metricas_dia_turno(fecha, turno["id"])
+    cmap = {"Puntuales": "#43A047", "Tardanzas": "#F59E0B", "Faltas": "#E53935"}
+
     c_izq, c_der = st.columns(2)
     with c_izq:
-        df_pie = pd.DataFrame({"Estado": ["Puntuales", "Tardanzas", "Faltas"], "Cantidad": [m["puntuales"], m["tardanzas"], m["faltas"]]})
-        if df_pie["Cantidad"].sum() == 0: st.info("Sin datos de asistencia para graficar hoy.")
+        df_pie = pd.DataFrame(
+            {
+                "Estado": ["Puntuales", "Tardanzas", "Faltas"],
+                "Cantidad": [m["puntuales"], m["tardanzas"], m["faltas"]],
+            }
+        )
+        if df_pie["Cantidad"].sum() == 0:
+            st.info("Sin datos de asistencia para graficar hoy.")
         else:
-            fig_pie = px.pie(df_pie, names="Estado", values="Cantidad", color="Estado", hole=0.4, color_discrete_map=cmap, title="Distribución de Asistencia (Hoy)")
-            fig_pie.update_traces(textposition='inside', textinfo='percent+label'); fig_pie.update_layout(margin=dict(t=40, b=0, l=0, r=0)); st.plotly_chart(fig_pie, use_container_width=True)
+            fig_pie = px.pie(
+                df_pie,
+                names="Estado",
+                values="Cantidad",
+                color="Estado",
+                hole=0.4,
+                color_discrete_map=cmap,
+                title="Distribución de Asistencia (Hoy)",
+            )
+            fig_pie.update_traces(textposition="inside", textinfo="percent+label")
+            fig_pie.update_layout(margin=dict(t=40, b=0, l=0, r=0))
+            st.plotly_chart(fig_pie, use_container_width=True)
+
     with c_der:
-        df_bar = pd.DataFrame([{"Turno": ti["turno"]["nombre"], "Puntuales": mt["puntuales"], "Tardanzas": mt["tardanzas"], "Faltas": mt["faltas"]} for ti in turnos_info for mt in [metricas_dia_turno(fecha, ti["turno"]["id"])]])
+        df_bar = pd.DataFrame(
+            [
+                {
+                    "Turno": ti["turno"]["nombre"],
+                    "Puntuales": mt["puntuales"],
+                    "Tardanzas": mt["tardanzas"],
+                    "Faltas": mt["faltas"],
+                }
+                for ti in turnos_info
+                for mt in [metricas_dia_turno(fecha, ti["turno"]["id"])]
+            ]
+        )
         if not df_bar.empty:
-            fig_bar = px.bar(df_bar.melt(id_vars="Turno", var_name="Estado", value_name="Cantidad"), x="Turno", y="Cantidad", color="Estado", barmode="group", color_discrete_map=cmap, title="Comparativa por Turno")
-            fig_bar.update_layout(margin=dict(t=40, b=0, l=0, r=0), xaxis_title="Turno", yaxis_title="Cantidad"); st.plotly_chart(fig_bar, use_container_width=True)
-    st.divider(); st.subheader("Tendencia de Tardanzas (Últimos 5 días)")
-    df_tend = leer_df("SELECT fecha,COUNT(*) as cantidad FROM tardanzas WHERE fecha>=? GROUP BY fecha ORDER BY fecha ASC", ((datetime.now() - timedelta(days=5)).strftime("%Y-%m-%d"),))
+            fig_bar = px.bar(
+                df_bar.melt(id_vars="Turno", var_name="Estado", value_name="Cantidad"),
+                x="Turno",
+                y="Cantidad",
+                color="Estado",
+                barmode="group",
+                color_discrete_map=cmap,
+                title="Comparativa por Turno",
+            )
+            fig_bar.update_layout(
+                margin=dict(t=40, b=0, l=0, r=0),
+                xaxis_title="Turno",
+                yaxis_title="Cantidad",
+            )
+            st.plotly_chart(fig_bar, use_container_width=True)
+
+    st.divider()
+    st.subheader("Tendencia de Tardanzas (Últimos 5 días)")
+    df_tend = leer_df(
+        "SELECT fecha,COUNT(*) as cantidad FROM tardanzas WHERE fecha>=? GROUP BY fecha ORDER BY fecha ASC",
+        ((datetime.now() - timedelta(days=5)).strftime("%Y-%m-%d"),),
+    )
     if not df_tend.empty:
-        df_tend['fecha'] = df_tend['fecha'].astype(str); fig_line = px.area(df_tend, x="fecha", y="cantidad", title="Evolución Diaria de Tardanzas", color_discrete_sequence=["#E87B4A"])
-        fig_line.update_traces(line_width=3, marker_size=8); fig_line.update_layout(margin=dict(t=40, b=0, l=0, r=0)); st.plotly_chart(fig_line, use_container_width=True)
-    else: st.info("No hay suficientes datos históricos para mostrar la tendencia.")
-    st.divider(); st.subheader("Alumnos en Riesgo (Faltas Acumuladas)")
-    df_riesgo = leer_df("SELECT a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS Alumno,g.nombre AS Grado,s.nombre AS Seccion,COUNT(*) AS Faltas_Injustificadas FROM asistencias ast JOIN alumnos a ON ast.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id WHERE ast.estado='Falta' AND ast.justificada=0 AND ast.fecha>=? GROUP BY a.id HAVING COUNT(*)>=3 ORDER BY Faltas_Injustificadas DESC LIMIT 10", ((datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d"),))
-    if not df_riesgo.empty: st.dataframe(df_riesgo, use_container_width=True, hide_index=True)
-    else: st.success("Excelente. No hay alumnos con más de 3 faltas en los últimos 30 días.")
+        df_tend["fecha"] = df_tend["fecha"].astype(str)
+        fig_line = px.area(
+            df_tend,
+            x="fecha",
+            y="cantidad",
+            title="Evolución Diaria de Tardanzas",
+            color_discrete_sequence=["#E87B4A"],
+        )
+        fig_line.update_traces(line_width=3, marker_size=8)
+        fig_line.update_layout(margin=dict(t=40, b=0, l=0, r=0))
+        st.plotly_chart(fig_line, use_container_width=True)
+    else:
+        st.info("No hay suficientes datos históricos para mostrar la tendencia.")
+
+    st.divider()
+    st.subheader("Alumnos en Riesgo (Faltas Acumuladas)")
+    df_riesgo = leer_df(
+        "SELECT a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS Alumno,"
+        "g.nombre AS Grado,s.nombre AS Seccion,COUNT(*) AS Faltas_Injustificadas "
+        "FROM asistencias ast JOIN alumnos a ON ast.alumno_id=a.id "
+        "JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id "
+        "WHERE ast.estado='Falta' AND ast.justificada=0 AND ast.fecha>=? "
+        "GROUP BY a.id HAVING COUNT(*)>=3 ORDER BY Faltas_Injustificadas DESC LIMIT 10",
+        ((datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d"),),
+    )
+    if not df_riesgo.empty:
+        st.dataframe(df_riesgo, use_container_width=True, hide_index=True)
+    else:
+        st.success("Excelente. No hay alumnos con más de 3 faltas en los últimos 30 días.")
 def _rep_dl_btns(hojas, base, kp):
     pdf, hx = generar_pdf_multilhoja(hojas, base.replace("_", " ")), {(n + "_" + tb)[:31]: df for n, b in hojas.items() for tb, df in b}
     c1, c2 = st.columns(2)
