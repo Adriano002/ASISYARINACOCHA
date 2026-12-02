@@ -1,45 +1,42 @@
 import streamlit as st
+
 QR_SCANNER_COMPONENT = st.components.v2.component(
     name="mi_qr_scanner_v18",
     isolate_styles=False,
     html="""
     <div id="qr-wrapper">
-        <div id="qr-reader"></div>
-        <div id="qr-status">Iniciando camara...</div>
-        <div id="qr-error" style="display:none;"></div>
+        <div id="qr-reader" class="qr-reader-box"></div>
+        <div id="qr-status" class="qr-status">Iniciando camara...</div>
+        <div id="qr-error" class="qr-error" style="display:none;"></div>
     </div>
     """,
     css="""
-    /* Contenedor general: lo achicamos para que no invada toda la pantalla */
     #qr-wrapper {
         width: 100%;
         max-width: 340px;
         margin: 0 auto;
     }
 
-    /* Caja donde se dibuja el video de la cámara */
-    #qr-reader {
+    #qr-wrapper .qr-reader-box {
         border-radius: 12px;
         overflow: hidden;
         border: 3px solid #E65100;
         background: #000;
-        height: 320px;        /* altura fija para que no se estire raro */
+        height: 320px;
         min-height: 320px;
         display: flex;
         align-items: center;
         justify-content: center;
     }
 
-    /* El video en sí: que llene la caja sin deformarse */
-    #qr-reader video {
+    #qr-wrapper .qr-reader-box video {
         border-radius: 8px;
         width: 100% !important;
         height: 100% !important;
         object-fit: cover;
     }
 
-    /* Mensaje de estado (abajo del video) */
-    #qr-status {
+    #qr-wrapper .qr-status {
         text-align: center;
         font-size: 13px;
         margin-top: 8px;
@@ -47,8 +44,7 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     }
 
-    /* Caja roja de error */
-    #qr-error {
+    #qr-wrapper .qr-error {
         text-align: center;
         font-size: 13px;
         margin-top: 8px;
@@ -62,377 +58,335 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
     }
     """,
     js="""
-    export default function(component) {
-        // Esta función la inyecta Streamlit para poder mandar valores de vuelta a Python
-        const { setTriggerValue } = component;
+    const INSTANCES = new WeakMap();
+    let _mountSeq = 0;
 
-        // ── Variables de estado del escáner ──
-        let scanner = null;          // instancia de Html5Qrcode
-        let iniciado = false;        // ¿la cámara ya arrancó alguna vez?
-        let pausado = false;         // ¿está en pausa ahora mismo?
-        let isRestarting = false;    // bandera para no reiniciar en bucle
-
-        // ── Anti-duplicados ──
-        // Si el mismo DNI se lee dos veces seguidas en menos de 5 segundos,
-        // lo ignoramos. Así evitamos que el mismo QR dispare 20 eventos
-        // por segundo mientras está frente a la cámara.
-        const COOLDOWN_MS = 5000;
-        let ultimoDniEmitido = null;
-        let ultimoTimestampEmision = 0;
-
-        // ═══════════════════════════════════════════════
-        //  AUDIO
-        //  Usamos WebAudio para generar tonos "a mano",
-        //  sin archivos mp3 ni nada externo. Cada tipo
-        //  de sonido es una combinación de notas.
-        // ═══════════════════════════════════════════════
-        let audioCtx = null;
-
-        // Crea (o reutiliza) el AudioContext. Los navegadores
-        // lo suspenden hasta que hay interacción del usuario,
-        // así que lo reanudamos si hace falta.
-        function getAudioCtx() {
-            if (!audioCtx) {
-                try {
-                    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-                } catch (e) {}
+    function getSharedAudioCtx() {
+        try {
+            if (!window.__qrAudioCtx || window.__qrAudioCtx.state === 'closed') {
+                const AC = window.AudioContext || window.webkitAudioContext;
+                if (AC) window.__qrAudioCtx = new AC();
             }
-            if (audioCtx && audioCtx.state === 'suspended') {
-                audioCtx.resume().catch(() => {});
+            if (window.__qrAudioCtx && window.__qrAudioCtx.state === 'suspended') {
+                window.__qrAudioCtx.resume().catch(() => {});
             }
-            return audioCtx;
+            return window.__qrAudioCtx || null;
+        } catch (_) {
+            return null;
         }
+    }
 
-        // Toca UNA nota: frecuencia, duración, tipo de onda,
-        // volumen y un pequeño retraso (para armar arpegios).
-        function _tono(freq, dur, tipo, vol, delay) {
-            const ctx = getAudioCtx();
-            if (!ctx) return;
+    function playTone(freq, dur, tipo, vol, delay) {
+        const ctx = getSharedAudioCtx();
+        if (!ctx) return;
+        try {
             const t0 = ctx.currentTime + (delay || 0);
             const osc = ctx.createOscillator();
             const g = ctx.createGain();
-            osc.connect(g); g.connect(ctx.destination);
             osc.type = tipo || 'sine';
             osc.frequency.setValueAtTime(freq, t0);
-            // Envolvente: sube rápido y decae exponencialmente
-            g.gain.setValueAtTime(0, t0);
-            g.gain.linearRampToValueAtTime(vol || 0.35, t0 + 0.015);
-            g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+            g.gain.setValueAtTime(0.0001, t0);
+            g.gain.exponentialRampToValueAtTime(Math.max(0.01, vol || 0.16), t0 + 0.012);
+            g.gain.exponentialRampToValueAtTime(0.0001, t0 + (dur || 0.12));
+            osc.connect(g);
+            g.connect(ctx.destination);
             osc.start(t0);
-            osc.stop(t0 + dur + 0.02);
-        }
+            osc.stop(t0 + (dur || 0.12) + 0.02);
+        } catch (_) {}
+    }
 
-        // ── Definición de cada "efecto" sonoro ──
-        // click: un pitidito corto (feedback al leer un QR)
-        function sonidoClick() { _tono(880, 0.05, 'sine', 0.25, 0); }
-
-        // puntual: arpegio alegre ascendente (llegó a tiempo)
-        function sonidoPuntual() {
-            _tono(523, 0.10, 'sine', 0.40, 0);
-            _tono(659, 0.10, 'sine', 0.40, 0.10);
-            _tono(784, 0.15, 'sine', 0.40, 0.20);
-        }
-
-        // tardanza: una sola nota más grave y larga
-        function sonidoTardanza() { _tono(440, 0.30, 'sine', 0.35, 0); }
-
-        // duplicado: dos pulsos graves y secos (doble "bip bip")
-        function sonidoDuplicado() {
-            _tono(220, 0.18, 'square', 0.45, 0);
-            _tono(220, 0.18, 'square', 0.45, 0.22);
-        }
-
-        // error: escala ascendente tipo "alarma"
-        function sonidoError() {
-            _tono(180, 0.15, 'sawtooth', 0.45, 0);
-            _tono(250, 0.15, 'sawtooth', 0.45, 0.15);
-            _tono(330, 0.15, 'sawtooth', 0.45, 0.30);
-            _tono(440, 0.25, 'sawtooth', 0.45, 0.45);
-        }
-
-        // bloqueado: tonos descendentes (acceso denegado)
-        function sonidoBloqueado() {
-            _tono(160, 0.15, 'sawtooth', 0.45, 0);
-            _tono(120, 0.15, 'sawtooth', 0.45, 0.18);
-            _tono(90, 0.30, 'sawtooth', 0.45, 0.36);
-        }
-
-        // Despachador: recibe un nombre y toca el sonido correspondiente.
-        // Si algo falla, se traga el error (no queremos romper el escáner por audio).
-        function reproducir(kind) {
-            try {
-                getAudioCtx();
-                switch (kind) {
-                    case "click":       sonidoClick();       break;
-                    case "puntual":     sonidoPuntual();     break;
-                    case "tardanza":    sonidoTardanza();    break;
-                    case "duplicado":   sonidoDuplicado();   break;
-                    case "bloqueado":   sonidoBloqueado();   break;
-                    case "error":
-                    default:            sonidoError();       break;
-                }
-            } catch (e) {}
-        }
-
-        // Exponemos esta función en window (y en el padre si se puede)
-        // para que Python/Streamlit la pueda invocar desde JS y disparar sonidos.
-        window.__qrFeedback = reproducir;
-        try {
-            window.parent.__qrFeedback = reproducir;
-        } catch (e) {}
-
-        // ═══════════════════════════════════════════════
-        //  UTILIDADES DE UI
-        // ═══════════════════════════════════════════════
-
-        // Muestra un texto en la línea de estado (debajo del video)
-        function setStatus(t) {
-            const el = document.getElementById('qr-status');
-            if (el) { el.textContent = t; el.style.display = 'block'; }
-        }
-
-        // Muestra el cartel rojo de error y oculta el status
-        function setError(t) {
-            const e = document.getElementById('qr-error');
-            const s = document.getElementById('qr-status');
-            if (e) { e.textContent = t; e.style.display = 'block'; }
-            if (s) s.style.display = 'none';
-        }
-
-        // Apaga el escáner y resetea el estado interno.
-        // Se llama antes de reiniciar y al descargar la página.
-        function destruirScanner() {
-            pausado = false;
-            if (scanner) {
-                try { scanner.stop().then(() => scanner.clear()).catch(()=>{}); } catch (e) {}
-                scanner = null;
+    if (typeof window.__qrFeedback !== 'function') {
+        window.__qrFeedback = function(kind) {
+            const k = String(kind || '').toLowerCase();
+            if (k === 'puntual' || k === 'reforzamiento') {
+                playTone(880, 0.09, 'sine', 0.18, 0.0);
+                playTone(1320, 0.14, 'sine', 0.18, 0.09);
+            } else if (k === 'tardanza') {
+                playTone(580, 0.11, 'triangle', 0.18, 0.0);
+                playTone(440, 0.16, 'triangle', 0.18, 0.12);
+            } else if (k === 'duplicado') {
+                playTone(660, 0.07, 'sine', 0.12, 0.0);
+                playTone(660, 0.07, 'sine', 0.12, 0.10);
+            } else if (k === 'bloqueado') {
+                playTone(240, 0.15, 'sawtooth', 0.20, 0.0);
+                playTone(200, 0.15, 'sawtooth', 0.20, 0.17);
+                playTone(170, 0.22, 'sawtooth', 0.22, 0.34);
+            } else {
+                playTone(300, 0.12, 'sawtooth', 0.16, 0.0);
+                playTone(190, 0.18, 'sawtooth', 0.16, 0.13);
             }
-            iniciado = false;
-            ultimoDniEmitido = null;
-            ultimoTimestampEmision = 0;
+        };
+    }
+
+    function ensureHtml5QrcodeLoaded() {
+        if (typeof window.Html5Qrcode !== 'undefined') {
+            return Promise.resolve();
         }
-
-        // ═══════════════════════════════════════════════
-        //  SCANNER (arranque y lectura de QR)
-        // ═══════════════════════════════════════════════
-        function iniciarScanner() {
-            // Guardas: no arrancar dos veces ni mientras se reinicia
-            if (iniciado || isRestarting) return;
-
-            if (typeof Html5Qrcode === 'undefined') {
-                setError('Libreria QR no cargada.');
-                return;
-            }
-            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-                setError('Tu navegador no soporta acceso a camara, o no estas en HTTPS.');
-                return;
-            }
-            const reader = document.getElementById('qr-reader');
-            if (!reader) {
-                setError('Contenedor qr-reader no existe.');
-                return;
-            }
-
-            // Limpieza previa por si había algo colgado
-            destruirScanner();
-            reader.innerHTML = '';
-            iniciado = true;
-
-            // "Desbloqueamos" el audio en el primer arranque
-            getAudioCtx();
-
-            // Pequeño delay para asegurarnos de que el DOM está listo
-            setTimeout(() => {
-                if (!iniciado) return;
-
-                try {
-                    scanner = new Html5Qrcode("qr-reader", { verbose: false });
-                    scanner.start(
-                        { facingMode: "environment" },  // cámara trasera si existe
-                        { fps: 20, qrbox: { width: 250, height: 250 } }, // 20 lecturas/seg
-
-                        // ── Callback de QR detectado ──
-                        (texto) => {
-                            try {
-                                // Buscamos un bloque de 8 dígitos en el texto del QR.
-                                // Muchos QR traen basura alrededor (URLs, prefijos, etc.).
-                                const m = texto.match(/\\b(\\d{8})\\b/);
-                                if (!m) return;
-                                const dni = m[1];
-
-                                // Anti-rebote: si es el mismo DNI y estamos dentro
-                                // del cooldown, no lo volvemos a emitir.
-                                const ahora = Date.now();
-                                const esMismoDni = (dni === ultimoDniEmitido);
-                                const dentroCooldown = (ahora - ultimoTimestampEmision) < COOLDOWN_MS;
-                                if (esMismoDni && dentroCooldown) return;
-
-                                // Guardamos el DNI y la hora de esta emisión
-                                ultimoDniEmitido = dni;
-                                ultimoTimestampEmision = ahora;
-
-                                // Feedback: pitidito + texto en pantalla
-                                try { getAudioCtx(); _tono(880, 0.05, 'sine', 0.25, 0); } catch(e) {}
-                                setStatus('QR: ' + dni);
-
-                                // ¡Acá está la magia! Mandamos el DNI a Python.
-                                setTriggerValue("qr_dni", dni);
-                            } catch (e) {}
-                        },
-
-                        // ── Callback de error de escaneo (frames sin QR) ──
-                        // Lo dejamos vacío a propósito: falla todo el tiempo,
-                        // no queremos llenar la consola de ruido.
-                        () => {}
-                    ).catch((e) => {
-                        const msg = (e && e.message) ? e.message : String(e);
-                        setError('Error camara: ' + msg);
-                        iniciado = false;
-                    });
-
-                    setStatus('Camara activa.');
-                } catch (e) {
-                    const msg = (e && e.message) ? e.message : String(e);
-                    setError('Error al iniciar: ' + msg);
-                    iniciado = false;
-                }
-            }, 500);
+        if (window.__html5QrLoader) {
+            return window.__html5QrLoader;
         }
-
-        // ═══════════════════════════════════════════════
-        //  VISIBILITY: pausar cuando la pestaña se oculta
-        //  (ahorra batería y evita que la cámara quede colgada)
-        // ═══════════════════════════════════════════════
-        function pausarScanner() {
-            if (!scanner || !iniciado || pausado) return;
-            try {
-                scanner.pause(true);
-                pausado = true;
-                setStatus('Camara en pausa.');
-            } catch (e) {
-                destruirScanner();
-            }
-        }
-
-        function reanudarScanner() {
-            // Si por alguna razón el scanner ya no existe, arrancamos de cero
-            if (!scanner || !iniciado) {
-                iniciarScanner();
-                return;
-            }
-            try {
-                scanner.resume();
-                pausado = false;
-                setStatus('Camara activa.');
-            } catch (e) {
-                // Si resume falla, mejor destruir y volver a empezar
-                destruirScanner();
-                iniciarScanner();
-            }
-        }
-
-        // Eventos del navegador que nos dicen si la pestaña está visible
-        document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'hidden') pausarScanner();
-            else if (document.visibilityState === 'visible') reanudarScanner();
-        });
-
-        // Algunos navegadores no disparan visibilitychange pero sí blur/focus
-        window.addEventListener('blur', () => {
-            if (document.visibilityState === 'hidden') pausarScanner();
-        });
-        window.addEventListener('focus', () => {
-            if (document.visibilityState === 'visible') reanudarScanner();
-        });
-
-        // ═══════════════════════════════════════════════
-        //  FIX PARA EL NotReadableError
-        //  A veces la cámara queda "ocupada" (por otra pestaña,
-        //  por el sistema operativo, etc.) y el navegador tira
-        //  NotReadableError. Acá lo detectamos y reiniciamos
-        //  el escáner después de un pequeño delay.
-        // ═══════════════════════════════════════════════
-        window.addEventListener('error', function(e) {
-            if (e.message && (e.message.includes('NotReadableError') || e.message.includes('Could not start video source'))) {
-                if (isRestarting) return;
-                isRestarting = true;
-                setStatus('Reiniciando cámara (ocupada)...');
-                destruirScanner();
-                setTimeout(() => {
-                    isRestarting = false;
-                    iniciarScanner();
-                }, 1500);
-            }
-        }, true);
-
-        // ═══════════════════════════════════════════════
-        //  CARGA DE LA LIBRERÍA html5-qrcode
-        //  Solo la cargamos una vez; si ya está, arrancamos.
-        // ═══════════════════════════════════════════════
-        window.addEventListener('beforeunload', destruirScanner);
-
-        // Caso 1: la librería ya está en window
-        if (window.Html5Qrcode) {
-            iniciarScanner();
-            return;
-        }
-
-        // Caso 2: otra instancia ya la está cargando -> esperamos
-        if (window.__qrV18Cargando) {
-            let n = 0;
-            const t = setInterval(() => {
-                n++;
-                if (window.Html5Qrcode) {
-                    clearInterval(t);
-                    window.__qrV18Cargando = false;
-                    iniciarScanner();
-                } else if (n > 100) {  // ~10 segundos de timeout
-                    clearInterval(t);
-                    window.__qrV18Cargando = false;
-                    setError('Timeout cargando libreria.');
-                }
-            }, 100);
-            return;
-        }
-
-        // Caso 3: la cargamos nosotros desde el CDN
-        window.__qrV18Cargando = true;
-        const s = document.createElement('script');
-        s.src = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
-        s.async = true;
-        s.onload = () => {
-            window.__qrV18Cargando = false;
-            // Pequeño delay por si el módulo se define en microtask
-            setTimeout(() => {
-                if (typeof Html5Qrcode === 'undefined') {
-                    setError('Libreria cargada pero sin Html5Qrcode.');
+        window.__html5QrLoader = new Promise((resolve, reject) => {
+            const existing = document.querySelector('script[data-html5-qr="1"]');
+            if (existing) {
+                if (typeof window.Html5Qrcode !== 'undefined') {
+                    resolve();
                     return;
                 }
-                iniciarScanner();
-            }, 50);
-        };
-        s.onerror = () => {
-            window.__qrV18Cargando = false;
-            setError('Error al cargar html5-qrcode del CDN.');
-        };
-        document.head.appendChild(s);
+                existing.addEventListener('load', () => resolve(), { once: true });
+                existing.addEventListener('error', () => {
+                    window.__html5QrLoader = null;
+                    reject(new Error('No se pudo cargar html5-qrcode.'));
+                }, { once: true });
+                return;
+            }
+            const s = document.createElement('script');
+            s.src = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
+            s.async = true;
+            s.dataset.html5Qr = '1';
+            s.onload = () => resolve();
+            s.onerror = () => {
+                window.__html5QrLoader = null;
+                reject(new Error('No se pudo cargar el lector QR desde CDN.'));
+            };
+            document.head.appendChild(s);
+        });
+        return window.__html5QrLoader;
     }
-    """,
+
+    function stopAllTracks(rootEl) {
+        if (!rootEl) return;
+        try {
+            const videos = rootEl.querySelectorAll('video');
+            videos.forEach((v) => {
+                try {
+                    if (v.srcObject && typeof v.srcObject.getTracks === 'function') {
+                        v.srcObject.getTracks().forEach((t) => {
+                            try { t.stop(); } catch (_) {}
+                        });
+                    }
+                    v.pause();
+                    v.srcObject = null;
+                } catch (_) {}
+            });
+        } catch (_) {}
+    }
+
+    function handleSoundData(data) {
+        try {
+            const snd = data && data.sound;
+            if (snd && snd.kind && snd.nonce && snd.nonce !== window.__qrLastSoundNonce) {
+                window.__qrLastSoundNonce = snd.nonce;
+                if (typeof window.__qrFeedback === 'function') {
+                    window.__qrFeedback(snd.kind);
+                }
+            }
+        } catch (_) {}
+    }
+
+    export default function(component) {
+        const { setTriggerValue, parentElement, data } = component;
+
+        handleSoundData(data);
+
+        // Si el componente sigue montado entre reruns de Streamlit, solo actualizamos referencias
+        const existing = INSTANCES.get(parentElement);
+        if (existing && !existing.destroyed) {
+            existing.setTriggerValue = setTriggerValue;
+            return existing.cleanup;
+        }
+
+        // Garantiza un solo lector activo a la vez en toda la pestaña
+        if (window.__qrActiveCleanup && window.__qrActiveEl && window.__qrActiveEl !== parentElement) {
+            try { window.__qrActiveCleanup(); } catch (_) {}
+        }
+
+        const readerEl = parentElement.querySelector('#qr-reader');
+        const statusEl = parentElement.querySelector('#qr-status');
+        const errorEl = parentElement.querySelector('#qr-error');
+        const readerId = 'qr-reader-inst-' + (++_mountSeq);
+        if (readerEl) {
+            readerEl.id = readerId;
+        }
+
+        const ac = new AbortController();
+        const state = {
+            ac,
+            destroyed: false,
+            started: false,
+            paused: false,
+            scanner: null,
+            initTimer: null,
+            statusTimer: null,
+            setTriggerValue,
+            lastDni: null,
+            lastTs: 0,
+            cleanup: null,
+        };
+
+        const COOLDOWN_MS = 4500;
+
+        function setStatus(txt) {
+            if (!state.destroyed && statusEl) {
+                statusEl.textContent = txt;
+            }
+        }
+
+        function showError(txt) {
+            if (!state.destroyed && errorEl) {
+                errorEl.style.display = 'block';
+                errorEl.textContent = txt;
+            }
+        }
+
+        function teardown() {
+            if (state.destroyed) return;
+            state.destroyed = true;
+            if (state.initTimer) {
+                clearTimeout(state.initTimer);
+                state.initTimer = null;
+            }
+            if (state.statusTimer) {
+                clearTimeout(state.statusTimer);
+                state.statusTimer = null;
+            }
+            try { state.ac.abort(); } catch (_) {}
+            const sc = state.scanner;
+            state.scanner = null;
+            stopAllTracks(parentElement);
+            if (sc) {
+                try {
+                    const stopP = Promise.resolve(sc.stop())
+                        .catch(() => {})
+                        .finally(() => {
+                            try { sc.clear(); } catch (_) {}
+                            stopAllTracks(parentElement);
+                            if (readerEl) readerEl.innerHTML = '';
+                        });
+                    window.__qrLastStopPromise = stopP;
+                } catch (_) {
+                    try { sc.clear(); } catch (_) {}
+                    stopAllTracks(parentElement);
+                }
+            } else if (readerEl) {
+                readerEl.innerHTML = '';
+            }
+            INSTANCES.delete(parentElement);
+            if (window.__qrActiveEl === parentElement) {
+                window.__qrActiveEl = null;
+                window.__qrActiveCleanup = null;
+            }
+        }
+
+        state.cleanup = teardown;
+        INSTANCES.set(parentElement, state);
+        window.__qrActiveEl = parentElement;
+        window.__qrActiveCleanup = teardown;
+
+        // Desbloquear AudioContext al primer gesto del usuario
+        const unlockAudio = () => getSharedAudioCtx();
+        window.addEventListener('pointerdown', unlockAudio, { once: true, signal: ac.signal });
+        window.addEventListener('keydown', unlockAudio, { once: true, signal: ac.signal });
+
+        // Pausar/reanudar si cambia de pestaña sin dejar hilos colgados
+        document.addEventListener('visibilitychange', () => {
+            if (state.destroyed || !state.scanner || !state.started) return;
+            try {
+                if (document.hidden && !state.paused) {
+                    state.paused = true;
+                    state.scanner.pause(true);
+                    setStatus('Camara en pausa (pestaña oculta)...');
+                } else if (!document.hidden && state.paused) {
+                    state.paused = false;
+                    state.scanner.resume();
+                    setStatus('Camara lista. Escanea un carnet QR...');
+                }
+            } catch (_) {}
+        }, { signal: ac.signal });
+
+        window.addEventListener('pagehide', teardown, { signal: ac.signal });
+        window.addEventListener('beforeunload', teardown, { signal: ac.signal });
+
+        function onDecode(decodedText) {
+            if (state.destroyed) return;
+            const raw = String(decodedText || '').trim();
+            const match = raw.match(/\d{8}/);
+            const dni = match ? match[0] : raw;
+            if (!dni) return;
+            const now = Date.now();
+            if (dni === state.lastDni && (now - state.lastTs) < COOLDOWN_MS) {
+                return;
+            }
+            state.lastDni = dni;
+            state.lastTs = now;
+            setStatus('QR detectado: ' + dni);
+            if (state.statusTimer) clearTimeout(state.statusTimer);
+            state.statusTimer = setTimeout(() => {
+                state.statusTimer = null;
+                if (!state.destroyed && state.started && !state.paused) {
+                    setStatus('Camara lista. Escanea un carnet QR...');
+                }
+            }, 2500);
+            try {
+                state.setTriggerValue('qr_dni', dni);
+            } catch (_) {}
+        }
+
+        async function startScanner() {
+            if (state.destroyed || !readerEl) return;
+            setStatus('Cargando lector QR...');
+            try {
+                if (window.__qrLastStopPromise) {
+                    try { await Promise.resolve(window.__qrLastStopPromise); } catch (_) {}
+                    window.__qrLastStopPromise = null;
+                }
+                await ensureHtml5QrcodeLoaded();
+                if (state.destroyed) return;
+                const sc = new window.Html5Qrcode(readerId, { verbose: false });
+                state.scanner = sc;
+                const cfg = {
+                    fps: 12,
+                    qrbox: { width: 220, height: 220 },
+                    aspectRatio: 1.0,
+                    disableFlip: false,
+                };
+                setStatus('Abriendo camara...');
+                try {
+                    await sc.start({ facingMode: 'environment' }, cfg, onDecode, () => {});
+                } catch (_envErr) {
+                    if (state.destroyed) return;
+                    const cams = await window.Html5Qrcode.getCameras();
+                    if (!cams || !cams.length) throw _envErr;
+                    await sc.start(cams[0].id, cfg, onDecode, () => {});
+                }
+                if (state.destroyed) {
+                    try { await sc.stop(); } catch (_) {}
+                    try { sc.clear(); } catch (_) {}
+                    stopAllTracks(parentElement);
+                    return;
+                }
+                state.started = true;
+                setStatus('Camara lista. Escanea un carnet QR...');
+            } catch (err) {
+                if (state.destroyed) return;
+                setStatus('Sin acceso a camara');
+                showError('No se pudo iniciar la camara: ' + (err && err.message ? err.message : String(err)));
+            }
+        }
+
+        state.initTimer = setTimeout(() => {
+            state.initTimer = null;
+            startScanner();
+        }, 80);
+
+        return teardown;
+    }
+    """
 )
 
 
-# ─────────────────────────────────────────────────────────────
-# Wrapper de Python: así se usa desde cualquier página
-# de Streamlit de forma limpia.
-#
-# Ejemplo:
-#   qr_scanner(key="scan_puerta", on_scan=mi_callback)
-# ─────────────────────────────────────────────────────────────
-def qr_scanner(key="qr_scanner", on_scan=None):
-    # Si no pasan callback, usamos uno vacío para no romper nada
-    if on_scan is None:
-        on_scan = lambda: None
+def qr_scanner(key="qr_scanner", on_scan=None, sound_event=None):
     return QR_SCANNER_COMPONENT(
         key=key,
-        on_qr_dni_change=on_scan,
+        data={"sound": sound_event},
+        on_qr_dni_change=on_scan if on_scan is not None else (lambda: None),
     )
