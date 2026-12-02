@@ -2583,7 +2583,7 @@ def menu_lateral():
     with st.sidebar:
         st.markdown(f'<div class="encabezado-sidebar">  <div class="nombre">{(usuario["nombres"] or "?")[0].upper()}. {usuario["nombres"]}</div>  <div class="rol">{rol}</div></div>', unsafe_allow_html=True)
         if "menu" not in st.session_state or st.session_state["menu"] not in ops: st.session_state["menu"] = ops[0]
-        op = st.radio("Menú", ops, key="menu", label_visibility="collapsed"); st.divider()
+        op = st.radio("Menú", ops, key="menu", format_func=lambda x: f"{_ICONOS_RUTA.get(x, '')} {x}".strip(), label_visibility="collapsed"); st.divider()
         if st.button("Cerrar sesión", use_container_width=True, icon=":material/logout:"): cerrar_sesion(); st.rerun()
     return op
 def _enrutar(op, usuario):
