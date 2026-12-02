@@ -1977,11 +1977,42 @@ def vista_puerta():
     _hud("Control de Puerta y Escáner TOE", f"Telemetría de ingreso en vivo · {hora_corta()}", icon="qr_code_scanner", badge=fecha)
     _buscador_rapido_puerta()
     modos_disp = ["Asistencia", "Incidencia", "Consulta Perfil", "Manual (Asistencias)"]
+    modos_ui = {
+        "Asistencia": ":green[:material/qr_code_scanner:] **Asistencia**",
+        "Incidencia": ":red[:material/gavel:] **Incidencia**",
+        "Consulta Perfil": ":blue[:material/badge:] **Consulta Perfil**",
+        "Manual (Asistencias)": ":orange[:material/edit_note:] **Manual**",
+    }
+    modos_desc = {
+        "Asistencia": ("#22C55E", "rgba(34,197,94,0.14)", "MODO ACTIVO: ASISTENCIA — Escaneo de ingreso al colegio"),
+        "Incidencia": ("#EF4444", "rgba(239,68,68,0.14)", "MODO ACTIVO: INCIDENCIA — Registro de faltas disciplinarias TOE"),
+        "Consulta Perfil": ("#38BDF8", "rgba(56,189,248,0.14)", "MODO ACTIVO: CONSULTA PERFIL — Ficha completa del estudiante"),
+        "Manual (Asistencias)": ("#F59E0B", "rgba(245,158,11,0.14)", "MODO ACTIVO: MANUAL — Marcado sin cámara por sección"),
+    }
+    st.markdown("""<style>
+.st-key-puerta_modo div[data-testid="stWidgetLabel"] p{font-size:1rem!important;font-weight:700!important;letter-spacing:.03em;text-transform:uppercase;opacity:.88}
+.st-key-puerta_modo div[role="radiogroup"]{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(165px,1fr))!important;gap:10px!important;width:100%!important}
+.st-key-puerta_modo label[data-baseweb="radio"]{margin:0!important;padding:11px 14px!important;border-radius:10px!important;border:1.5px solid rgba(148,163,184,.28)!important;background:rgba(148,163,184,.05)!important;transition:all .15s ease!important;align-items:center!important}
+.st-key-puerta_modo label[data-baseweb="radio"] p{font-size:1.08rem!important;font-weight:700!important;line-height:1.25!important;margin:0!important;display:flex!important;align-items:center!important;gap:6px!important}
+.st-key-puerta_modo label[data-baseweb="radio"] span[data-testid="stIconMaterial"],
+.st-key-puerta_modo label[data-baseweb="radio"] [role="img"]{font-size:1.35rem!important}
+.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(1){border-color:rgba(34,197,94,.4)!important}
+.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(2){border-color:rgba(239,68,68,.4)!important}
+.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(3){border-color:rgba(56,189,248,.4)!important}
+.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(4){border-color:rgba(245,158,11,.4)!important}
+.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(1):has(input:checked){border-color:#22C55E!important;background:rgba(34,197,94,.16)!important;box-shadow:0 0 0 1px #22C55E}
+.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(2):has(input:checked){border-color:#EF4444!important;background:rgba(239,68,68,.16)!important;box-shadow:0 0 0 1px #EF4444}
+.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(3):has(input:checked){border-color:#38BDF8!important;background:rgba(56,189,248,.16)!important;box-shadow:0 0 0 1px #38BDF8}
+.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(4):has(input:checked){border-color:#F59E0B!important;background:rgba(245,158,11,.16)!important;box-shadow:0 0 0 1px #F59E0B}
+.st-key-puerta_cam_activa label p{font-size:1.05rem!important;font-weight:700!important}
+</style>""", unsafe_allow_html=True)
     if st.session_state.get("puerta_modo") not in modos_disp: st.session_state["puerta_modo"] = "Asistencia"
     with st.container(border=True):
-        c_mod, c_sw = st.columns([4, 1])
-        modo = c_mod.radio("Modo de operación", modos_disp, key="puerta_modo", horizontal=True)
+        c_mod, c_sw = st.columns([5, 1])
+        modo = c_mod.radio("Elige el modo de operación", modos_disp, key="puerta_modo", horizontal=True, format_func=lambda m: modos_ui.get(m, m))
         cam_activa = c_sw.toggle("Cámara", value=True, key="puerta_cam_activa") if modo != "Manual (Asistencias)" else False
+        mc_col, mc_bg, mc_txt = modos_desc[modo]
+        st.markdown(f"<div style='margin-top:8px;padding:8px 14px;border-radius:8px;border-left:5px solid {mc_col};background:{mc_bg};font-size:1rem;font-weight:700;letter-spacing:.02em;'>{mc_txt}</div>", unsafe_allow_html=True)
     modo_ant = st.session_state.get("_ultimo_modo")
     modo_cambio = (modo_ant is not None and modo_ant != modo)
     st.session_state["_ultimo_modo"], st.session_state["_ultimo_cam_activa"] = modo, cam_activa
