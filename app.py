@@ -925,29 +925,6 @@ def registrar_entrada(dni, usuario, origen="qr"):
             bloq["fecha_inicio"], bloq["fecha_fin"] = fmt_date(bloq.get("fecha_inicio")), fmt_ts(bloq.get("fecha_fin"))
             _auditar_tx(cur, usuario["usuario"], "Intento escaneo bloqueado DNI " + dni, tb="bloqueos", rid=al["id"])
             return False, "BLOQUEADO", _nombre_completo(al) + " | BLOQUEADO - retener y llevar a Direccion", {"alumno": al, "motivo": bloq["motivo"], "alerta_toe": alertas_toe}
-        if al["turno"] == "Mañana" and ha >= "08:00":
-            if st.session_state.get("_psico_preguntar") and st.session_state.get("_psico_dni") == dni:
-                st.session_state["_psico_preguntar"], st.session_state["_psico_dni"] = False, None
-                estado_forzado = "Puntual" if st.session_state.get("_psico_afirmativo") else None; st.session_state["_psico_afirmativo"] = False
-            else:
-                st.session_state["_psico_preguntar"], st.session_state["_psico_dni"], st.session_state["_psico_timestamp"] = True, dni, time.time()
-                return False, "PREGUNTA_PSICO", "", {"alumno": al, "alerta_toe": alertas_toe}
-        else:
-            estado_forzado = None
-            for k in ("_psico_preguntar", "_psico_dni", "_psico_afirmativo"): st.session_state.pop(k, None)
-        r_desb = cur.execute("SELECT fecha_fin FROM bloqueos WHERE alumno_id=? AND activo=0 AND fecha_fin IS NOT NULL ORDER BY fecha_fin DESC LIMIT 1", (al["id"],)).fetchone()
-        desde = r_desb["fecha_fin"] if r_desb else None
-        reincidente = desde is not None
-        limite = calcular_limite(reincidente)
-        if desde is None:
-            r_np = cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND periodo_id=?", (al["id"], pid)).fetchone() if pid is not None else cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0", (al["id"],)).fetchone()
-        else:
-            r_np = cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND fecha > ?", (al["id"], desde.date() if hasattr(desde, "date") else desde)).fetchone()
-        n_previas = (r_np["n"] or 0) if r_np else 0
-        if n_previas >= limite:
-            cur.execute("INSERT INTO bloqueos(alumno_id,motivo,activo,fecha_inicio,creado_por,origen) VALUES(?,?,1,?,?,'automatico')", (al["id"], f"{n_previas} tardanza(s) acumulada(s) - reincidente={reincidente}", fecha_str, usuario["usuario"]))
-            _auditar_tx(cur, usuario["usuario"], "Intento escaneo bloqueado DNI " + dni, tb="bloqueos", rid=al["id"])
-            return False, "BLOQUEADO", _nombre_completo(al) + " | BLOQUEADO (alcanzó el limite de tardanzas) - retener", {"alumno": al, "motivo": "limite alcanzado", "alerta_toe": alertas_toe}
         if _feriado_hoy_info(fecha_str) is not None: return False, "ERROR", "Hoy es feriado, no se registra", {}
         v = ventana_activa_para_alumno(al["turno_id"], fecha_str, al["seccion_id"])
         if not v: return False, "ERROR", _nombre_completo(al) + f" | Fuera de horario ({ha}). Ventana cerrada.", {"alumno": al, "alerta_toe": alertas_toe}
@@ -956,7 +933,10 @@ def registrar_entrada(dni, usuario, origen="qr"):
         if v.get("es_evento") and v["tipo"] == VENT_CLASES: tipo_real = VENT_CLASES if v.get("contar_como_clases") else TIPO_ASIST_EVENTO
         dia_id, ev_nombre = v.get("dia_especial_id"), v.get("evento_nombre")
         ex = cur.execute("SELECT id,estado FROM asistencias WHERE alumno_id=? AND fecha=? AND tipo=?", (al["id"], fecha_d, tipo_real)).fetchone()
-        if ex: return False, "ERROR", _nombre_completo(al) + f" ya registro {tipo_real} hoy ({ex['estado']})", {"alumno": al, "alerta_toe": alertas_toe}
+        if ex:
+            if st.session_state.get("_psico_dni") == dni:
+                for k in ("_psico_preguntar", "_psico_dni", "_psico_afirmativo"): st.session_state.pop(k, None)
+            return False, "ERROR", _nombre_completo(al) + f" ya registro {tipo_real} hoy ({ex['estado']})", {"alumno": al, "alerta_toe": alertas_toe}
         if v["tipo"] == VENT_REF:
             try:
                 cur.execute("INSERT INTO asistencias(alumno_id,fecha,ventana_id,tipo,hora,estado,justificada,origen,periodo_id,dia_especial_id) VALUES(?,?,?,'reforzamiento',?,?,?,?,?,?)", (al["id"], fecha_d, v["id"], ha, REF_ASISTIO, 1 if permiso else 0, origen, pid, dia_id))
@@ -971,6 +951,29 @@ def registrar_entrada(dni, usuario, origen="qr"):
         if al["turno"] == "Tarde":
             if cur.execute("SELECT id,estado,hora FROM asistencias WHERE alumno_id=? AND fecha=? AND tipo IN ('clases','evento')", (al["id"], fecha_d)).fetchone():
                 return False, "ERROR", _nombre_completo(al) + " ya tiene registro hoy.", {"alumno": al, "alerta_toe": alertas_toe}
+        r_desb = cur.execute("SELECT fecha_fin FROM bloqueos WHERE alumno_id=? AND activo=0 AND fecha_fin IS NOT NULL ORDER BY fecha_fin DESC LIMIT 1", (al["id"],)).fetchone()
+        desde = r_desb["fecha_fin"] if r_desb else None
+        reincidente = desde is not None
+        limite = calcular_limite(reincidente)
+        if desde is None:
+            r_np = cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND periodo_id=?", (al["id"], pid)).fetchone() if pid is not None else cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0", (al["id"],)).fetchone()
+        else:
+            r_np = cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND fecha > ?", (al["id"], desde.date() if hasattr(desde, "date") else desde)).fetchone()
+        n_previas = (r_np["n"] or 0) if r_np else 0
+        if n_previas >= limite:
+            cur.execute("INSERT INTO bloqueos(alumno_id,motivo,activo,fecha_inicio,creado_por,origen) VALUES(?,?,1,?,?,'automatico')", (al["id"], f"{n_previas} tardanza(s) acumulada(s) - reincidente={reincidente}", fecha_str, usuario["usuario"]))
+            _auditar_tx(cur, usuario["usuario"], "Intento escaneo bloqueado DNI " + dni, tb="bloqueos", rid=al["id"])
+            return False, "BLOQUEADO", _nombre_completo(al) + " | BLOQUEADO (alcanzó el limite de tardanzas) - retener", {"alumno": al, "motivo": "limite alcanzado", "alerta_toe": alertas_toe}
+        if al["turno"] == "Mañana" and ha >= "08:00":
+            if st.session_state.get("_psico_preguntar") and st.session_state.get("_psico_dni") == dni:
+                st.session_state["_psico_preguntar"], st.session_state["_psico_dni"] = False, None
+                estado_forzado = "Puntual" if st.session_state.get("_psico_afirmativo") else None; st.session_state["_psico_afirmativo"] = False
+            else:
+                st.session_state["_psico_preguntar"], st.session_state["_psico_dni"], st.session_state["_psico_timestamp"] = True, dni, time.time()
+                return False, "PREGUNTA_PSICO", "", {"alumno": al, "alerta_toe": alertas_toe}
+        else:
+            estado_forzado = None
+            for k in ("_psico_preguntar", "_psico_dni", "_psico_afirmativo"): st.session_state.pop(k, None)
         est = PUNTUAL if (estado_forzado == "Puntual" or ha <= v["hora_limite_efectiva"]) else TARDANZA
         just_final = 1 if permiso else 0
         try: cur.execute("INSERT INTO asistencias(alumno_id,fecha,ventana_id,tipo,hora,estado,justificada,origen,periodo_id,dia_especial_id) VALUES(?,?,?,?,?,?,?,?,?,?)", (al["id"], fecha_d, v["id"], tipo_real, ha, est, just_final, origen, pid, dia_id))
@@ -1041,17 +1044,31 @@ def quitar_justificacion(ida, usuario):
         if not cur.fetchone(): return False, "Registro no encontrado."
         cur.execute("UPDATE asistencias SET justificada=0,observacion=NULL,justificado_por=NULL,justificado_en=NULL WHERE id=?", (ida,))
     auditar(usuario["usuario"], f"Quito justificacion id={ida}", tb="asistencias", rid=ida); return True, "Justificacion eliminada."
-def _procesar_escaneo(dni):
+def _procesar_escaneo(dni, resolviendo_psico=False):
     u = st.session_state.get("user")
-    if not u or st.session_state.get("_psico_preguntar"): return
+    if not u: return
+    if st.session_state.get("_psico_preguntar") and not resolviendo_psico:
+        if (time.time() - st.session_state.get("_psico_timestamp", 0)) > 60:
+            for k in ("_psico_preguntar", "_psico_dni", "_psico_afirmativo"): st.session_state.pop(k, None)
+            st.session_state["_qr_mensajes"] = [m for m in st.session_state.get("_qr_mensajes", []) if m.get("tipo") != "PREGUNTA_PSICO"]
+        else:
+            st.session_state["_psico_timestamp"] = time.time()
+            c = st.session_state.get("_qr_sonido_contador", 0) + 1; st.session_state["_qr_sonido_contador"] = c
+            if dni == st.session_state.get("_psico_dni"):
+                st.toast("Cuestionario pendiente para este alumno. Responde Sí o No.", icon=":material/psychology:")
+                st.session_state["_qr_sonido_pendiente"] = {"kind": "duplicado", "nonce": c, "ts": time.time()}
+            else:
+                st.toast("Responde primero el cuestionario de psicología pendiente.", icon=":material/warning:")
+                st.session_state["_qr_sonido_pendiente"] = {"kind": "error", "nonce": c, "ts": time.time()}
+            return
     ok, tipo, msg, extra = registrar_entrada(dni, u, origen="qr")
     es_dup = (not ok and tipo == "ERROR" and ("ya registro" in msg or "ya tiene" in msg))
     sonido = "error" if tipo == "PREGUNTA_PSICO" else ("duplicado" if es_dup else ("error" if (not ok and tipo == "ERROR") else ("bloqueado" if tipo == "BLOQUEADO" else ("tardanza" if (ok and tipo == "TARDANZA") else ("puntual" if ok else "error")))))
-    st.session_state.setdefault("_qr_mensajes", []); st.session_state["_qr_mensajes"].insert(0, {"dni": dni, "tipo": tipo, "mensaje": msg, "extra": extra, "ts": time.time()}); st.session_state["_qr_mensajes"] = st.session_state["_qr_mensajes"][:3]
+    hist = [m for m in st.session_state.get("_qr_mensajes", []) if m.get("tipo") != "PREGUNTA_PSICO"]
+    hist.insert(0, {"dni": dni, "tipo": tipo, "mensaje": msg, "extra": extra, "ts": time.time()})
+    st.session_state["_qr_mensajes"] = hist[:3]
     c = st.session_state.get("_qr_sonido_contador", 0) + 1; st.session_state["_qr_sonido_contador"] = c
     st.session_state["_qr_sonido_pendiente"] = {"kind": sonido, "nonce": c, "ts": time.time()}
-    if time.time() - st.session_state.get("_psico_timestamp", 0) > 60:
-        for k in ("_psico_preguntar", "_psico_dni", "_psico_afirmativo"): st.session_state.pop(k, None)
 def _emitir_feedback_qr(kind):
     if kind:
         st.components.v1.html(f"<script>(function(){{try{{if(window.parent&&typeof window.parent.__qrFeedback==='function'){{window.parent.__qrFeedback('{kind}');}}else if(typeof window.__qrFeedback==='function'){{window.__qrFeedback('{kind}');}}}}catch(e){{}}}})();</script>", height=0)
@@ -1073,23 +1090,31 @@ def escaner_qr_continuo(key="qr_scanner", scan_res=None, render_scanner=True):
         st.success(f"**{desbloq['nombre']}** desbloqueado con éxito. **Vuelve a escanear su QR**.")
         if st.button("OK, entendido", key="ok_desbloq_msg", type="secondary", width='stretch'):
             st.session_state.pop("_qr_desbloqueo_exitoso", None); st.session_state["_qr_mount_id"] = st.session_state.get("_qr_mount_id", 0) + 1; st.rerun()
-    mensajes = st.session_state.get("_qr_mensajes", [])[:3]; st.session_state["_qr_mensajes"] = mensajes
+    mensajes = [m for m in st.session_state.get("_qr_mensajes", []) if m.get("tipo") != "PREGUNTA_PSICO" or st.session_state.get("_psico_preguntar")][:3]
+    st.session_state["_qr_mensajes"] = mensajes
     if mensajes:
-        if (time.time() - mensajes[0].get("ts", 0)) < 8: _render_mensaje_qr(mensajes[0])
-        if len(mensajes) > 1:
+        if mensajes[0].get("tipo") == "PREGUNTA_PSICO" or (time.time() - mensajes[0].get("ts", 0)) < 8:
+            _render_mensaje_qr(mensajes[0], key_sfx="act")
+        hist = [m for m in mensajes[1:3] if m.get("tipo") != "PREGUNTA_PSICO"]
+        if hist:
             st.markdown('<div class="scan-ultimos">Últimos escaneos</div>', unsafe_allow_html=True)
-            for m in mensajes[1:3]: _render_mensaje_qr(m)
+            for idx, m in enumerate(hist): _render_mensaje_qr(m, key_sfx=f"h{idx}")
     ult_scan = st.session_state.get("_ultimo_qr_scan", {})
     if ult_scan and (time.time() - ult_scan.get("ts", 0)) > 10: st.session_state.pop("_ultimo_qr_scan", None)
-def _render_mensaje_qr(msg):
+def _render_mensaje_qr(msg, key_sfx="act"):
     tipo, mensaje, extra = msg["tipo"], msg["mensaje"], msg.get("extra") or {}
     alumno = extra.get("alumno") or {}; ev, dni = extra.get("evento_nombre"), alumno.get("dni")
     nom_al = (alumno.get("apellido_paterno", "") + " " + (alumno.get("apellido_materno") or "") + ", " + alumno.get("nombres", "")).strip(", ")
     if tipo == "PREGUNTA_PSICO":
         st.warning(f"El alumno **{nom_al}** está llegando después de las 8:00 AM."); st.info("¿Este alumno viene de cita psicológica?"); c1, c2 = st.columns(2)
-        for col, lbl, val, kf, kw in [(c1, "Sí, es de psicología", True, f"psico_si_{dni}", {"type": "primary"}), (c2, "No, marcar tardanza", False, f"psico_no_{dni}", {})]:
+        for col, lbl, val, kf, kw in [(c1, "Sí, es de psicología", True, f"psico_si_{dni}_{key_sfx}", {"type": "primary"}), (c2, "No, marcar tardanza", False, f"psico_no_{dni}_{key_sfx}", {})]:
             if col.button(lbl, width='stretch', key=kf, **kw):
-                st.session_state["_ultimo_qr_scan"], st.session_state["_psico_afirmativo"], st.session_state["_psico_preguntar"] = {"dni": dni, "ts": time.time()}, val, False; _procesar_escaneo(dni); st.rerun()
+                st.session_state["_ultimo_qr_scan"] = {"dni": dni, "ts": time.time()}
+                st.session_state["_psico_preguntar"] = True
+                st.session_state["_psico_dni"] = dni
+                st.session_state["_psico_afirmativo"] = val
+                _procesar_escaneo(dni, resolviendo_psico=True)
+                st.rerun()
         return
     clase = {"PUNTUAL": "qr-puntual", "TARDANZA": "qr-tardanza", "REFORZAMIENTO": "qr-refuerzo", "BLOQUEADO": "qr-bloqueado", "INFO": "qr-info", "ERROR": "qr-error"}.get(tipo, "qr-error")
     if tipo == "TARDANZA":
@@ -1108,15 +1133,15 @@ def _render_mensaje_qr(msg):
             sanc = extra.get("sancion") or {}
             st.error(f"Medida disciplinaria vigente ({sanc.get('tipo', 'Sancion')}): {sanc.get('motivo', '')}. Retener y derivar a Direccion.", icon=":material/block:")
             if st.session_state["user"]["rol"] in ("Admin", "Direccion") and sanc.get("id"):
-                if st.button("Levantar sancion desde Direccion", key=f"desbloq_sanc_{aid}", type="primary", width='stretch'):
+                if st.button("Levantar sancion desde Direccion", key=f"desbloq_sanc_{aid}_{key_sfx}", type="primary", width='stretch'):
                     levantar_suspension(sanc["id"], st.session_state["user"], "Levantamiento desde control de puerta por Direccion")
                     st.session_state["_qr_desbloqueo_exitoso"] = {"dni": dni, "nombre": nom_al}; st.session_state.pop("_qr_mensajes", None); st.rerun()
         else:
             st.warning("¿Deseas desbloquear a este estudiante ahora?"); c1, c2 = st.columns(2)
-            if c1.button("Si, desbloquear", key=f"desbloq_si_{aid}", type="primary", width='stretch'):
+            if c1.button("Si, desbloquear", key=f"desbloq_si_{aid}_{key_sfx}", type="primary", width='stretch'):
                 liberar_bloqueo(aid, st.session_state["user"], "Desbloqueo inmediato desde escaneo QR")
                 st.session_state["_qr_desbloqueo_exitoso"] = {"dni": dni, "nombre": nom_al}; st.session_state.pop("_qr_mensajes", None); st.rerun()
-            if c2.button("No, dejarlo bloqueado", key=f"desbloq_no_{aid}", width='stretch'):
+            if c2.button("No, dejarlo bloqueado", key=f"desbloq_no_{aid}_{key_sfx}", width='stretch'):
                 if st.session_state.get("_qr_mensajes"): st.session_state["_qr_mensajes"] = st.session_state["_qr_mensajes"][1:]
                 st.rerun()
 def perfil_alumno_datos(idal):
