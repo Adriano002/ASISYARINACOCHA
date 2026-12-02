@@ -1633,8 +1633,17 @@ def _puerta_puede_operar(fecha):
 def _puerta_escanear(usuario, fecha):
     ok, msg, _ = _puerta_puede_operar(fecha)
     if not ok: (st.info if "Feriado" in msg else st.warning)(msg, icon=":material/event_busy:"); return
-    for ev in _cur_all("SELECT d.descripcion,d.hora_entrada,COALESCE(t.nombre,'Ambos') AS turno,CASE WHEN (SELECT COUNT(*) FROM dias_especiales_secciones ds WHERE ds.dia_especial_id=d.id)>0 THEN 'algunas secciones' ELSE 'todo el colegio' END AS alcance FROM dias_especiales d LEFT JOIN turnos t ON d.turno_id=t.id WHERE d.fecha=? AND d.activo=1 AND d.tipo='evento' ORDER BY d.hora_entrada", (to_date(fecha),)):
+    ha, eventos = hora_corta(), _cur_all("SELECT d.descripcion,d.hora_entrada,COALESCE(t.nombre,'Ambos') AS turno,CASE WHEN (SELECT COUNT(*) FROM dias_especiales_secciones ds WHERE ds.dia_especial_id=d.id)>0 THEN 'algunas secciones' ELSE 'todo el colegio' END AS alcance FROM dias_especiales d LEFT JOIN turnos t ON d.turno_id=t.id WHERE d.fecha=? AND d.activo=1 AND d.tipo='evento' ORDER BY d.hora_entrada", (to_date(fecha),))
+    ta = [{"turno": t["nombre"], "ventana": v["nombre"]} for t in listar_turnos() for v in listar_ventanas(t["id"]) if v["hora_apertura"] <= ha <= v["hora_cierre"]]
+    for ev in eventos:
         st.info(f"Evento: **{ev['descripcion']}** — entrada {fmt_time(ev['hora_entrada'])} — {ev['turno']} — {ev['alcance']}", icon=":material/event:")
+        ap = fmt_time(ev["hora_entrada"])
+        if ap:
+            hh, mm = map(int, ap.split(":"))
+            ci = (datetime(2000, 1, 1, hh, mm) + timedelta(hours=HORAS_CIERRE_EVENTO)).strftime("%H:%M")
+            if ap <= ha <= ci: ta.append({"turno": ev["turno"], "ventana": f"Evento: {ev['descripcion']}"})
+    if not ta: st.info("No hay ventanas activas en este momento.", icon=":material/schedule:"); return
+    st.caption("Ventanas activas: " + " | ".join([f"{t['turno']} ({t['ventana']})" for t in ta]))
     if "puerta_qr_mount" not in st.session_state: st.session_state["puerta_qr_mount"] = 0
     escaner_qr_continuo(key=f"puerta_qr_{st.session_state['puerta_qr_mount']}")
 def _puerta_manual_alumnos(idsec, usuario):
