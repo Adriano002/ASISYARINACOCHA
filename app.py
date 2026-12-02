@@ -1,5 +1,5 @@
 # app.py - Toeceyarina: Sistema de Asistencia y Disciplina Escolar I.E. Yarinacocha (D.S. 021-2026-MINEDU)
-import hashlib, logging, re, secrets, threading, time
+import hashlib, json, logging, re, secrets, threading, time
 from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
@@ -1044,6 +1044,29 @@ def quitar_justificacion(ida, usuario):
         if not cur.fetchone(): return False, "Registro no encontrado."
         cur.execute("UPDATE asistencias SET justificada=0,observacion=NULL,justificado_por=NULL,justificado_en=NULL WHERE id=?", (ida,))
     auditar(usuario["usuario"], f"Quito justificacion id={ida}", tb="asistencias", rid=ida); return True, "Justificacion eliminada."
+def _qr_nombre_corto(al, fallback=""):
+    if not al: return fallback
+    ap = (al.get("apellido_paterno") or "").strip()
+    nom = (al.get("nombres") or "").strip().split(" ")[0]
+    txt = f"{ap} {nom[0]}." if (ap and nom) else (ap or nom or fallback)
+    return txt[:24]
+def _qr_overlay_info(ok, tipo, msg, extra, fallback_dni=""):
+    al = (extra or {}).get("alumno") or {}
+    nom = _qr_nombre_corto(al, f"DNI {fallback_dni}" if fallback_dni else "")
+    es_dup = (not ok and tipo == "ERROR" and ("ya registro" in msg or "ya tiene" in msg))
+    if tipo == "PREGUNTA_PSICO": return "psico", "CITA PSICOLOGIA", nom or "Confirmar abajo"
+    if es_dup: return "duplicado", "YA REGISTRADO", nom
+    if tipo == "BLOQUEADO": return "bloqueado", "SUSPENDIDO" if (extra or {}).get("es_sancion_disciplinaria") else "BLOQUEADO", nom
+    if not ok or tipo == "ERROR":
+        sub = "NO ENCONTRADO" if "no encontrado" in msg.lower() else ("FUERA DE HORARIO" if "fuera de horario" in msg.lower() else ("FERIADO" if "feriado" in msg.lower() else (nom or "ERROR")))
+        return "error", "ERROR", sub
+    if tipo == "TARDANZA":
+        n = (extra or {}).get("numero")
+        tit = f"TARDANZA {n}a" if n else "TARDANZA"
+        sub = "ULTIMA OPORTUNIDAD" if (extra or {}).get("ultima_oportunidad") else ("MAÑANA BLOQUEADO" if (extra or {}).get("alcanzo_limite") else nom)
+        return "tardanza", tit, sub
+    if tipo == "REFORZAMIENTO": return "reforzamiento", "REFORZAMIENTO", nom
+    return "puntual", "PUNTUAL", nom
 def _procesar_escaneo(dni, resolviendo_psico=False):
     u = st.session_state.get("user")
     if not u: return
@@ -1057,25 +1080,32 @@ def _procesar_escaneo(dni, resolviendo_psico=False):
             if dni == st.session_state.get("_psico_dni"):
                 st.toast("Cuestionario pendiente para este alumno. Responde Sí o No.", icon=":material/psychology:")
                 st.session_state["_qr_sonido_pendiente"] = {"kind": "duplicado", "nonce": c, "ts": time.time()}
+                st.session_state["_qr_overlay_pendiente"] = {"kind": "psico", "title": "CITA PSICOLOGIA", "sub": "Responde Si o No abajo", "nonce": c}
             else:
                 st.toast("Responde primero el cuestionario de psicología pendiente.", icon=":material/warning:")
                 st.session_state["_qr_sonido_pendiente"] = {"kind": "error", "nonce": c, "ts": time.time()}
+                st.session_state["_qr_overlay_pendiente"] = {"kind": "error", "title": "PENDIENTE", "sub": "Responde cuestionario abajo", "nonce": c}
             return
     ok, tipo, msg, extra = registrar_entrada(dni, u, origen="qr")
     es_dup = (not ok and tipo == "ERROR" and ("ya registro" in msg or "ya tiene" in msg))
     sonido = "error" if tipo == "PREGUNTA_PSICO" else ("duplicado" if es_dup else ("error" if (not ok and tipo == "ERROR") else ("bloqueado" if tipo == "BLOQUEADO" else ("tardanza" if (ok and tipo == "TARDANZA") else ("puntual" if ok else "error")))))
+    ov_kind, ov_title, ov_sub = _qr_overlay_info(ok, tipo, msg, extra, fallback_dni=dni)
     hist = [m for m in st.session_state.get("_qr_mensajes", []) if m.get("tipo") != "PREGUNTA_PSICO"]
     hist.insert(0, {"dni": dni, "tipo": tipo, "mensaje": msg, "extra": extra, "ts": time.time()})
     st.session_state["_qr_mensajes"] = hist[:3]
     c = st.session_state.get("_qr_sonido_contador", 0) + 1; st.session_state["_qr_sonido_contador"] = c
     st.session_state["_qr_sonido_pendiente"] = {"kind": sonido, "nonce": c, "ts": time.time()}
-def _emitir_feedback_qr(kind):
-    if kind:
-        st.components.v1.html(f"<script>(function(){{try{{if(window.parent&&typeof window.parent.__qrFeedback==='function'){{window.parent.__qrFeedback('{kind}');}}else if(typeof window.__qrFeedback==='function'){{window.__qrFeedback('{kind}');}}}}catch(e){{}}}})();</script>", height=0)
+    st.session_state["_qr_overlay_pendiente"] = {"kind": ov_kind, "title": ov_title, "sub": ov_sub, "nonce": c}
+def _emitir_feedback_qr(kind, title="", sub="", ov_kind=None):
+    ok_k = ov_kind or kind
+    if kind or ok_k:
+        kj, okj, tj, sj = json.dumps(kind or ""), json.dumps(ok_k or ""), json.dumps(title or ""), json.dumps(sub or "")
+        st.components.v1.html(f"<script>(function(){{try{{var p=window.parent||window;if({kj}){{if(typeof p.__qrFeedback==='function')p.__qrFeedback({kj});else if(typeof window.__qrFeedback==='function')window.__qrFeedback({kj});}}if({okj}){{if(typeof p.__qrOverlay==='function')p.__qrOverlay({okj},{tj},{sj});else if(typeof window.__qrOverlay==='function')window.__qrOverlay({okj},{tj},{sj});}}}}catch(e){{}}}})();</script>", height=0)
 def escaner_qr_continuo(key="qr_scanner", scan_res=None, render_scanner=True):
     if render_scanner:
         sonido_ev = st.session_state.pop("_qr_sonido_pendiente", None)
-        result = None if st.session_state.get("_qr_desbloqueo_exitoso") else qr_scanner(key=f"qr_{key}_{st.session_state.get('_qr_mount_id', 0)}", on_scan=lambda: None, sound_event=sonido_ev)
+        overlay_ev = st.session_state.pop("_qr_overlay_pendiente", None)
+        result = None if st.session_state.get("_qr_desbloqueo_exitoso") else qr_scanner(key=f"qr_{key}_{st.session_state.get('_qr_mount_id', 0)}", on_scan=lambda: None, sound_event=sonido_ev, overlay_event=overlay_ev)
     else:
         result = scan_res
     if result is not None and getattr(result, "qr_dni", None):
@@ -1083,8 +1113,10 @@ def escaner_qr_continuo(key="qr_scanner", scan_res=None, render_scanner=True):
         if not (ult.get("dni") == dni and (time.time() - ult.get("ts", 0)) < 5.0):
             st.session_state["_ultimo_qr_scan"] = {"dni": dni, "ts": time.time()}; _procesar_escaneo(dni)
             if st.session_state.get("_qr_mensajes", [{}])[0].get("tipo") == "BLOQUEADO": st.rerun()
-            kind = (st.session_state.get("_qr_sonido_pendiente") or {}).get("kind", "")
-            if kind: _emitir_feedback_qr(kind); st.session_state.pop("_qr_sonido_pendiente", None)
+            s_ev = st.session_state.pop("_qr_sonido_pendiente", None) or {}
+            o_ev = st.session_state.pop("_qr_overlay_pendiente", None) or {}
+            if s_ev or o_ev:
+                _emitir_feedback_qr(s_ev.get("kind", ""), o_ev.get("title", ""), o_ev.get("sub", ""), ov_kind=o_ev.get("kind", ""))
     desbloq = st.session_state.get("_qr_desbloqueo_exitoso")
     if desbloq:
         st.success(f"**{desbloq['nombre']}** desbloqueado con éxito. **Vuelve a escanear su QR**.")
@@ -1940,10 +1972,10 @@ def _escaner_toe_o_consulta(modo, cam_activa, usuario, scan_res=None, render_sca
                 st.session_state["_toe_ult_qr"] = {"dni": dni, "ts": time.time()}
                 if (al_f := _buscar_alumno_por_dni(dni)):
                     st.session_state["_toe_scan_al_id"] = al_f["id"]
-                    _emitir_feedback_qr("puntual")
+                    _emitir_feedback_qr("puntual", "ENCONTRADO", _qr_nombre_corto(al_f), ov_kind="puntual")
                 else:
                     st.error(f"DNI {dni} no encontrado.", icon=":material/error:")
-                    _emitir_feedback_qr("error")
+                    _emitir_feedback_qr("error", "NO ENCONTRADO", f"DNI {dni}", ov_kind="error")
     else:
         st.info("Cámara apagada. Activa el interruptor para escanear QR o busca por DNI/nombre abajo.", icon=":material/videocam_off:")
     with st.expander("Buscar alumno manualmente", expanded=not cam_activa, icon=":material/person_search:"):
@@ -1990,29 +2022,46 @@ def vista_puerta():
         "Manual (Asistencias)": ("#F59E0B", "rgba(245,158,11,0.14)", "MODO ACTIVO: MANUAL — Marcado sin cámara por sección"),
     }
     st.markdown("""<style>
-.st-key-puerta_modo div[data-testid="stWidgetLabel"] p{font-size:1rem!important;font-weight:700!important;letter-spacing:.03em;text-transform:uppercase;opacity:.88}
-.st-key-puerta_modo div[role="radiogroup"]{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(165px,1fr))!important;gap:10px!important;width:100%!important}
-.st-key-puerta_modo label[data-baseweb="radio"]{margin:0!important;padding:11px 14px!important;border-radius:10px!important;border:1.5px solid rgba(148,163,184,.28)!important;background:rgba(148,163,184,.05)!important;transition:all .15s ease!important;align-items:center!important}
-.st-key-puerta_modo label[data-baseweb="radio"] p{font-size:1.08rem!important;font-weight:700!important;line-height:1.25!important;margin:0!important;display:flex!important;align-items:center!important;gap:6px!important}
-.st-key-puerta_modo label[data-baseweb="radio"] span[data-testid="stIconMaterial"],
-.st-key-puerta_modo label[data-baseweb="radio"] [role="img"]{font-size:1.35rem!important}
-.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(1){border-color:rgba(34,197,94,.4)!important}
-.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(2){border-color:rgba(239,68,68,.4)!important}
-.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(3){border-color:rgba(56,189,248,.4)!important}
-.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(4){border-color:rgba(245,158,11,.4)!important}
-.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(1):has(input:checked){border-color:#22C55E!important;background:rgba(34,197,94,.16)!important;box-shadow:0 0 0 1px #22C55E}
-.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(2):has(input:checked){border-color:#EF4444!important;background:rgba(239,68,68,.16)!important;box-shadow:0 0 0 1px #EF4444}
-.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(3):has(input:checked){border-color:#38BDF8!important;background:rgba(56,189,248,.16)!important;box-shadow:0 0 0 1px #38BDF8}
-.st-key-puerta_modo label[data-baseweb="radio"]:nth-of-type(4):has(input:checked){border-color:#F59E0B!important;background:rgba(245,158,11,.16)!important;box-shadow:0 0 0 1px #F59E0B}
-.st-key-puerta_cam_activa label p{font-size:1.05rem!important;font-weight:700!important}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[data-testid="stWidgetLabel"] p,
+.st-key-puerta_modo div[data-testid="stWidgetLabel"] p{font-size:1.05rem!important;font-weight:800!important;letter-spacing:.03em;text-transform:uppercase}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"],
+.st-key-puerta_modo div[role="radiogroup"]{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:10px!important;width:100%!important}
+@media (max-width:720px){
+  [data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"],
+  .st-key-puerta_modo div[role="radiogroup"]{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label,
+.st-key-puerta_modo div[role="radiogroup"]>label{margin:0!important;padding:11px 12px!important;border-radius:10px!important;border:2px solid rgba(148,163,184,.3)!important;background:rgba(148,163,184,.06)!important;transition:all .15s ease!important;align-items:center!important;width:100%!important}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label p,
+.st-key-puerta_modo div[role="radiogroup"]>label p{font-size:1.1rem!important;font-weight:800!important;line-height:1.2!important;margin:0!important;display:flex!important;align-items:center!important;gap:6px!important}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label span[data-testid="stIconMaterial"],
+.st-key-puerta_modo div[role="radiogroup"]>label span[data-testid="stIconMaterial"]{font-size:1.45rem!important}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(1),
+.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(1){border-color:rgba(34,197,94,.45)!important}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(2),
+.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(2){border-color:rgba(239,68,68,.45)!important}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(3),
+.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(3){border-color:rgba(56,189,248,.45)!important}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(4),
+.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(4){border-color:rgba(245,158,11,.45)!important}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(1):has(input:checked),
+.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(1):has(input:checked){border-color:#22C55E!important;background:rgba(34,197,94,.2)!important;box-shadow:0 0 0 1px #22C55E}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(2):has(input:checked),
+.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(2):has(input:checked){border-color:#EF4444!important;background:rgba(239,68,68,.2)!important;box-shadow:0 0 0 1px #EF4444}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(3):has(input:checked),
+.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(3):has(input:checked){border-color:#38BDF8!important;background:rgba(56,189,248,.2)!important;box-shadow:0 0 0 1px #38BDF8}
+[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(4):has(input:checked),
+.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(4):has(input:checked){border-color:#F59E0B!important;background:rgba(245,158,11,.2)!important;box-shadow:0 0 0 1px #F59E0B}
+.st-key-puerta_cam_activa label p{font-size:1.08rem!important;font-weight:800!important}
 </style>""", unsafe_allow_html=True)
     if st.session_state.get("puerta_modo") not in modos_disp: st.session_state["puerta_modo"] = "Asistencia"
     with st.container(border=True):
         c_mod, c_sw = st.columns([5, 1])
+        c_mod.markdown('<span class="puerta-radio-hook"></span>', unsafe_allow_html=True)
         modo = c_mod.radio("Elige el modo de operación", modos_disp, key="puerta_modo", horizontal=True, format_func=lambda m: modos_ui.get(m, m))
         cam_activa = c_sw.toggle("Cámara", value=True, key="puerta_cam_activa") if modo != "Manual (Asistencias)" else False
         mc_col, mc_bg, mc_txt = modos_desc[modo]
-        st.markdown(f"<div style='margin-top:8px;padding:8px 14px;border-radius:8px;border-left:5px solid {mc_col};background:{mc_bg};font-size:1rem;font-weight:700;letter-spacing:.02em;'>{mc_txt}</div>", unsafe_allow_html=True)
+        st.markdown(f"<div style='margin-top:8px;padding:9px 14px;border-radius:8px;border-left:5px solid {mc_col};background:{mc_bg};font-size:1.04rem;font-weight:800;letter-spacing:.02em;'>{mc_txt}</div>", unsafe_allow_html=True)
     modo_ant = st.session_state.get("_ultimo_modo")
     modo_cambio = (modo_ant is not None and modo_ant != modo)
     st.session_state["_ultimo_modo"], st.session_state["_ultimo_cam_activa"] = modo, cam_activa
@@ -2024,7 +2073,8 @@ def vista_puerta():
     with st.container():
         if puede_cam:
             sonido_ev = st.session_state.pop("_qr_sonido_pendiente", None)
-            scan_res = qr_scanner(key="puerta_qr_unico", on_scan=lambda: None, sound_event=sonido_ev)
+            overlay_ev = st.session_state.pop("_qr_overlay_pendiente", None)
+            scan_res = qr_scanner(key="puerta_qr_unico", on_scan=lambda: None, sound_event=sonido_ev, overlay_event=overlay_ev)
         else:
             scan_res = None
     if modo_cambio:
