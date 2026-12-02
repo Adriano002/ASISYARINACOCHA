@@ -26,8 +26,23 @@ def _cur_one(sql, p=()):
     with cursor() as (con, cur): cur.execute(sql, p); return cur.fetchone()
 def _cur_all(sql, p=()):
     with cursor() as (con, cur): cur.execute(sql, p); return cur.fetchall()
+def _flash(msg, tipo="success", icon=":material/check_circle:"):
+    st.session_state["_flash_aviso"] = {"msg": msg, "tipo": tipo, "icon": icon}
+def _render_flash(key="_flash_aviso", banner=False):
+    av = st.session_state.pop(key, None)
+    if not av or not av.get("msg"): return
+    ic, tp = av.get("icon") or ":material/info:", av.get("tipo", "success")
+    st.toast(av["msg"], icon=ic)
+    if banner:
+        if tp == "error": st.error(av["msg"], icon=ic)
+        elif tp == "warning": st.warning(av["msg"], icon=ic)
+        elif tp == "info": st.info(av["msg"], icon=ic)
+        else: st.success(av["msg"], icon=ic)
 def _ok_rerun(ok, msg):
-    if ok: st.toast(msg, icon=":material/check_circle:"); st.rerun()
+    if ok: _flash(msg, "success", ":material/check_circle:"); st.rerun()
+    else: st.error(msg, icon=":material/error:")
+def _frag_ok_rerun(ok, msg, key="_frag_aviso"):
+    if ok: st.session_state[key] = {"msg": msg, "tipo": "success", "icon": ":material/check_circle:"}; st.rerun(scope="fragment")
     else: st.error(msg, icon=":material/error:")
 def _clear_caches():
     try: st.cache_data.clear()
@@ -45,7 +60,10 @@ def _kpis(items):
     cols = st.columns(len(items))
     for col, (lbl, val) in zip(cols, items):
         with col.container(border=True): st.metric(lbl, val)
-def _get_sec(idsec): return _cur_one("SELECT s.id,s.nombre AS seccion,g.nombre AS grado,t.nombre AS turno FROM secciones s JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE s.id=?", (idsec,))
+@st.cache_data(ttl=120)
+def _get_sec(idsec):
+    r = _cur_one("SELECT s.id,s.nombre AS seccion,g.nombre AS grado,t.nombre AS turno FROM secciones s JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE s.id=?", (idsec,))
+    return dict(r) if r else None
 def _get_al(idal):
     r = _cur_one("SELECT a.id,a.dni,a.nombres,a.apellido_paterno,a.apellido_materno,a.seccion_id,a.nombre_apoderado,a.telefono_apoderado,g.nombre AS grado,s.nombre AS seccion,t.nombre AS turno FROM alumnos a JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE a.id=?", (idal,))
     return dict(r) if r else None
@@ -108,6 +126,9 @@ def _ip():
 def auditar(usuario, accion, va=None, vn=None, tb=None, rid=None):
     try: escribir("INSERT INTO auditoria(usuario,accion,fecha,valor_anterior,valor_nuevo,tabla_afectada,registro_id,ip) VALUES(?,?,?,?,?,?,?,?)", (usuario, accion, timestamp_str(), va, vn, tb, rid, _ip()))
     except Exception as e: log.warning("audit: %s", e)
+def _auditar_tx(cur, usuario, accion, va=None, vn=None, tb=None, rid=None):
+    try: cur.execute("INSERT INTO auditoria(usuario,accion,fecha,valor_anterior,valor_nuevo,tabla_afectada,registro_id,ip) VALUES(?,?,?,?,?,?,?,?)", (usuario, accion, timestamp_str(), va, vn, tb, rid, _ip()))
+    except Exception as e: log.warning("audit_tx: %s", e)
 def cerrar_sesion():
     u = st.session_state.get("user")
     if u: auditar(u["usuario"], "Logout")
@@ -133,6 +154,7 @@ def autenticar(nombre_usuario, password):
             cur.execute("UPDATE usuarios SET intentos_fallidos=? WHERE id=?", (it, u["id"])); return None, f"Credenciales incorrectas. Quedan {MAX_INTENTOS-it} intento(s)"
         cur.execute("UPDATE usuarios SET intentos_fallidos=0,bloqueado_hasta=NULL,ultimo_login=?,ultimo_ip=? WHERE id=?", (timestamp_str(), _ip(), u["id"]))
         u["ultimo_login"] = timestamp_str(); return u, ""
+@st.cache_data(ttl=60)
 def _verificar_admin_activo(): return _cur_one("SELECT id FROM usuarios WHERE rol='Admin' AND activo=1") is not None
 @st.cache_resource
 def inicializar_bd():
@@ -153,11 +175,12 @@ def _seed():
         if cur.fetchone()["n"] == 0: cur.executemany("INSERT INTO grados(nombre) VALUES(?)", [(g,) for g in ["1ro", "2do", "3ro", "4to", "5to"]])
         cur.execute("SELECT COUNT(*) AS n FROM usuarios")
         if cur.fetchone()["n"] == 0: pwd = secrets.token_urlsafe(9); cur.execute("INSERT INTO usuarios(usuario,password,rol,nombres,debe_cambiar_password,es_principal) VALUES(? ,?,'Admin','Administrador',1,1)", ("admin", hashear_password(pwd))); log.warning("admin creado, pass temporal: %s", pwd)
+@st.cache_data(ttl=30)
 def modo_mantenimiento(): f = _cur_one("SELECT valor FROM config WHERE clave=?", ("mantenimiento",)); return bool(f and f["valor"] == "1")
 def activar_mantenimiento(usuario, mensaje=""):
     q = "INSERT INTO config(clave,valor) VALUES(?,?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor"
-    escribir(q, ("mantenimiento", "1")); escribir(q, ("mantenimiento_msg", mensaje or "")); auditar(usuario["usuario"], "Activo modo mantenimiento")
-def desactivar_mantenimiento(usuario): escribir("INSERT INTO config(clave,valor) VALUES(?,?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor", ("mantenimiento", "0")); auditar(usuario["usuario"], "Desactivo modo mantenimiento")
+    escribir(q, ("mantenimiento", "1")); escribir(q, ("mantenimiento_msg", mensaje or "")); _clear_caches(); auditar(usuario["usuario"], "Activo modo mantenimiento")
+def desactivar_mantenimiento(usuario): escribir("INSERT INTO config(clave,valor) VALUES(?,?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor", ("mantenimiento", "0")); _clear_caches(); auditar(usuario["usuario"], "Desactivo modo mantenimiento")
 def mensaje_mantenimiento(): f = _cur_one("SELECT valor FROM config WHERE clave=?", ("mantenimiento_msg",)); return f["valor"] if f else ""
 def vista_mantenimiento():
     st.title("Sistema en mantenimiento"); msg = mensaje_mantenimiento()
@@ -168,6 +191,7 @@ def obtener_periodo_activo():
     f = _cur_one("SELECT * FROM periodos WHERE activo=1 LIMIT 1")
     if not f: return None
     d = dict(f); d["fecha_inicio"], d["fecha_fin"], d["fecha_cierre"] = fmt_date(d.get("fecha_inicio")), fmt_date(d.get("fecha_fin")), fmt_ts(d.get("fecha_cierre")); return d
+@st.cache_data(ttl=30)
 def periodo_tiene_alumnos(pid): return (_cur_one("SELECT COUNT(*) AS n FROM alumnos WHERE periodo_id=? AND activo=1", (pid,))["n"] or 0) > 0
 def sistema_bloqueado(): p = obtener_periodo_activo(); return not p or not periodo_tiene_alumnos(p["id"])
 def listar_periodos(): return leer_df("SELECT id,nombre,fecha_inicio,fecha_fin,activo,cerrado FROM periodos ORDER BY id DESC")
@@ -187,8 +211,16 @@ def listar_ventanas(id_turno=None):
     filas = _cur_all("SELECT * FROM ventanas WHERE turno_id=? AND activo=1 ORDER BY orden,id", (id_turno,)) if id_turno else _cur_all("SELECT * FROM ventanas WHERE activo=1 ORDER BY turno_id,orden")
     return [{**dict(f), "hora_apertura": fmt_time(f["hora_apertura"]), "hora_limite_puntual": fmt_time(f["hora_limite_puntual"]), "hora_cierre": fmt_time(f["hora_cierre"])} for f in filas]
 def _dia_dict(f): d = dict(f); d["fecha"], d["hora_entrada"] = fmt_date(d.get("fecha")), fmt_time(d.get("hora_entrada")); return d
-def dia_especial_hoy(id_turno, fecha, id_seccion=None):
-    f_str = fmt_date(fecha)
+@st.cache_data(ttl=60)
+def _feriado_hoy_info(f_str):
+    fer = _cur_one("SELECT descripcion FROM dias_especiales WHERE fecha=? AND activo=1 AND tipo='feriado' LIMIT 1", (to_date(f_str),))
+    return (fer["descripcion"] or "") if fer else None
+@st.cache_data(ttl=60)
+def _eventos_del_dia(f_str):
+    rows = _cur_all("SELECT d.descripcion,d.hora_entrada,COALESCE(t.nombre,'Ambos') AS turno,CASE WHEN (SELECT COUNT(*) FROM dias_especiales_secciones ds WHERE ds.dia_especial_id=d.id)>0 THEN 'algunas secciones' ELSE 'todo el colegio' END AS alcance FROM dias_especiales d LEFT JOIN turnos t ON d.turno_id=t.id WHERE d.fecha=? AND d.activo=1 AND d.tipo='evento' ORDER BY d.hora_entrada", (to_date(f_str),))
+    return [{**dict(r), "hora_entrada": fmt_time(r["hora_entrada"])} for r in rows]
+@st.cache_data(ttl=60)
+def _dia_especial_hoy_cached(id_turno, f_str, id_seccion=None):
     with cursor() as (con, cur):
         cur.execute("SELECT * FROM dias_especiales WHERE fecha=? AND activo=1 AND tipo='feriado' LIMIT 1", (f_str,)); fer = cur.fetchone()
         if fer: return _dia_dict(fer)
@@ -199,6 +231,8 @@ def dia_especial_hoy(id_turno, fecha, id_seccion=None):
         if r: return _dia_dict(r)
         cur.execute("SELECT * FROM dias_especiales WHERE fecha=? AND activo=1 AND tipo='evento' AND turno_id IS NULL AND id NOT IN (SELECT dia_especial_id FROM dias_especiales_secciones) ORDER BY id DESC LIMIT 1", (f_str,)); r = cur.fetchone()
         return _dia_dict(r) if r else None
+def dia_especial_hoy(id_turno, fecha, id_seccion=None):
+    return _dia_especial_hoy_cached(id_turno, fmt_date(fecha), id_seccion)
 def ventana_activa_para_alumno(id_turno, fecha, id_seccion=None):
     dia = dia_especial_hoy(id_turno, fecha, id_seccion)
     if dia and dia["tipo"] == "feriado": return None
@@ -595,44 +629,79 @@ def _sumar_dias_habiles(fecha_base_str, dias):
         d += timedelta(days=1)
         if d.weekday() < 5 and d.strftime("%Y-%m-%d") not in feriados: contados += 1
     return d.strftime("%Y-%m-%d")
-def _expirar_suspensiones_vencidas(idal=None):
+@st.cache_data(ttl=60)
+def _hay_suspensiones_temporales_activas():
+    return _cur_one("SELECT 1 FROM suspensiones WHERE activo=1 AND tipo='Suspension Temporal' LIMIT 1") is not None
+_EXP_SUSP_LOCK = threading.Lock()
+_EXP_SUSP_LAST = 0.0
+def _expirar_suspensiones_vencidas(idal=None, cur=None, force=False):
+    global _EXP_SUSP_LAST
+    if not _hay_suspensiones_temporales_activas():
+        return
+    now_ts = time.time()
+    if not force and idal is None and (now_ts - _EXP_SUSP_LAST) < 60:
+        return
     hoy = hoy_str()
     w = "alumno_id=? AND " if idal else ""
     p = (idal, hoy) if idal else (hoy,)
-    if _cur_one(f"SELECT 1 FROM suspensiones WHERE {w} activo=1 AND tipo='Suspension Temporal' AND fecha_fin IS NOT NULL AND fecha_fin<? LIMIT 1", p):
-        escribir(f"UPDATE suspensiones SET activo=0,levantado_en=COALESCE(levantado_en,?),motivo_levantamiento=COALESCE(motivo_levantamiento,'Plazo cumplido') WHERE {w} activo=1 AND tipo='Suspension Temporal' AND fecha_fin IS NOT NULL AND fecha_fin<?", (timestamp_str(),) + p)
-def _sancion_activa_alumno(idal):
-    _expirar_suspensiones_vencidas(idal)
-    r = _cur_one("SELECT * FROM suspensiones WHERE alumno_id=? AND activo=1 ORDER BY CASE tipo WHEN 'Separacion Definitiva' THEN 1 WHEN 'Suspension Temporal' THEN 2 WHEN 'Matricula Condicional' THEN 3 ELSE 4 END, id DESC LIMIT 1", (idal,))
+    sql_chk = f"SELECT 1 FROM suspensiones WHERE {w} activo=1 AND tipo='Suspension Temporal' AND fecha_fin IS NOT NULL AND fecha_fin<? LIMIT 1"
+    sql_upd = f"UPDATE suspensiones SET activo=0,levantado_en=COALESCE(levantado_en,?),motivo_levantamiento=COALESCE(motivo_levantamiento,'Plazo cumplido') WHERE {w} activo=1 AND tipo='Suspension Temporal' AND fecha_fin IS NOT NULL AND fecha_fin<?"
+    if cur is not None:
+        if cur.execute(sql_chk, p).fetchone():
+            cur.execute(sql_upd, (timestamp_str(),) + p)
+            try: _hay_suspensiones_temporales_activas.clear()
+            except Exception: pass
+    elif _cur_one(sql_chk, p):
+        escribir(sql_upd, (timestamp_str(),) + p)
+        try: _hay_suspensiones_temporales_activas.clear()
+        except Exception: pass
+    if idal is None:
+        with _EXP_SUSP_LOCK: _EXP_SUSP_LAST = now_ts
+def _sancion_activa_alumno(idal, expirar=True, cur=None):
+    if expirar: _expirar_suspensiones_vencidas(idal, cur=cur)
+    sql = "SELECT * FROM suspensiones WHERE alumno_id=? AND activo=1 ORDER BY CASE tipo WHEN 'Separacion Definitiva' THEN 1 WHEN 'Suspension Temporal' THEN 2 WHEN 'Matricula Condicional' THEN 3 ELSE 4 END, id DESC LIMIT 1"
+    if cur is not None:
+        r = cur.execute(sql, (idal,)).fetchone()
+    else:
+        r = _cur_one(sql, (idal,))
     return dict(r) if r else None
-def _resumen_toe_alumno(idal):
-    _expirar_suspensiones_vencidas(idal)
-    p = obtener_periodo_activo(); pid = p["id"] if p else None
-    w_p = "AND periodo_id=?" if pid else ""
-    args = (idal, pid) if pid else (idal,)
-    agg_i = _cur_one(f"""SELECT
-        SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Leve' AND duda_comite=0 AND escalada_a_id IS NULL THEN 1 ELSE 0 END) AS leves_pend,
-        SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Grave' AND duda_comite=0 AND escalada_a_id IS NULL THEN 1 ELSE 0 END) AS graves_pend,
-        SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Leve' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_l,
-        SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Grave' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_g,
-        SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Muy Grave' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_mg,
-        SUM(CASE WHEN duda_comite=1 AND comite_resuelto=0 THEN 1 ELSE 0 END) AS n_comite,
-        SUM(CASE WHEN gravedad IN ('Grave','Muy Grave') AND notificado_direccion=0 THEN 1 ELSE 0 END) AS n_24h
-        FROM incidencias WHERE alumno_id=? AND estado!='Anulada'""", ((pid,)*5 + (idal,)) if pid else (idal,))
-    n_susp = _cur_one(f"SELECT COUNT(*) AS n FROM suspensiones WHERE alumno_id=? {w_p} AND tipo='Suspension Temporal'", args)["n"]
-    sanc_act = _sancion_activa_alumno(idal)
-    mat_cond = _cur_one("SELECT * FROM suspensiones WHERE alumno_id=? AND activo=1 AND tipo='Matricula Condicional' ORDER BY id DESC LIMIT 1", (idal,))
-    sep_def = _cur_one("SELECT * FROM suspensiones WHERE alumno_id=? AND activo=1 AND tipo='Separacion Definitiva' ORDER BY id DESC LIMIT 1", (idal,))
-    return {
-        "leves_pend": (agg_i["leves_pend"] or 0) if agg_i else 0, "graves_pend": (agg_i["graves_pend"] or 0) if agg_i else 0,
-        "total_leves": (agg_i["tot_l"] or 0) if agg_i else 0, "total_graves": (agg_i["tot_g"] or 0) if agg_i else 0,
-        "total_muy_graves": (agg_i["tot_mg"] or 0) if agg_i else 0, "total_suspensiones": n_susp or 0,
-        "pendientes_comite": (agg_i["n_comite"] or 0) if agg_i else 0, "pendientes_24h": (agg_i["n_24h"] or 0) if agg_i else 0,
-        "sancion_activa": sanc_act, "matricula_condicional": dict(mat_cond) if mat_cond else None,
-        "separacion_definitiva": dict(sep_def) if sep_def else None,
-    }
-def _alertas_disciplinarias_qr(idal):
-    r = _resumen_toe_alumno(idal)
+def _resumen_toe_alumno(idal, cur=None):
+    def _run(c):
+        _expirar_suspensiones_vencidas(idal, cur=c)
+        p = obtener_periodo_activo(); pid = p["id"] if p else None
+        agg_i = c.execute(f"""SELECT
+            SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Leve' AND duda_comite=0 AND escalada_a_id IS NULL THEN 1 ELSE 0 END) AS leves_pend,
+            SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Grave' AND duda_comite=0 AND escalada_a_id IS NULL THEN 1 ELSE 0 END) AS graves_pend,
+            SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Leve' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_l,
+            SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Grave' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_g,
+            SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Muy Grave' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_mg,
+            SUM(CASE WHEN duda_comite=1 AND comite_resuelto=0 THEN 1 ELSE 0 END) AS n_comite,
+            SUM(CASE WHEN gravedad IN ('Grave','Muy Grave') AND notificado_direccion=0 THEN 1 ELSE 0 END) AS n_24h
+            FROM incidencias WHERE alumno_id=? AND estado!='Anulada'""", ((pid,)*5 + (idal,)) if pid else (idal,)).fetchone()
+        rows_s = c.execute("SELECT * FROM suspensiones WHERE alumno_id=? ORDER BY id DESC", (idal,)).fetchall()
+        n_susp, sanc_act, mat_cond, sep_def = 0, None, None, None
+        prio = {"Separacion Definitiva": 1, "Suspension Temporal": 2, "Matricula Condicional": 3}
+        best_prio = 99
+        for sr in rows_s:
+            if sr["tipo"] == "Suspension Temporal" and (pid is None or sr["periodo_id"] == pid):
+                n_susp += 1
+            if sr["activo"] == 1:
+                sd = dict(sr)
+                pr = prio.get(sd["tipo"], 4)
+                if pr < best_prio: best_prio, sanc_act = pr, sd
+                if sd["tipo"] == "Matricula Condicional" and mat_cond is None: mat_cond = sd
+                if sd["tipo"] == "Separacion Definitiva" and sep_def is None: sep_def = sd
+        return {
+            "leves_pend": (agg_i["leves_pend"] or 0) if agg_i else 0, "graves_pend": (agg_i["graves_pend"] or 0) if agg_i else 0,
+            "total_leves": (agg_i["tot_l"] or 0) if agg_i else 0, "total_graves": (agg_i["tot_g"] or 0) if agg_i else 0,
+            "total_muy_graves": (agg_i["tot_mg"] or 0) if agg_i else 0, "total_suspensiones": n_susp,
+            "pendientes_comite": (agg_i["n_comite"] or 0) if agg_i else 0, "pendientes_24h": (agg_i["n_24h"] or 0) if agg_i else 0,
+            "sancion_activa": sanc_act, "matricula_condicional": mat_cond, "separacion_definitiva": sep_def,
+        }
+    if cur is not None: return _run(cur)
+    with cursor() as (con, c): return _run(c)
+def _alertas_disciplinarias_qr(idal, r_toe=None):
+    r = r_toe if r_toe is not None else _resumen_toe_alumno(idal)
     alertas = []
     if r["separacion_definitiva"]:
         alertas.append("SEPARACION DEFINITIVA ACTIVA (Num. 8.3.2.c) - Derivar a Direccion")
@@ -716,12 +785,13 @@ def registrar_incidencia(idal, gravedad, codigo_ds, tipificacion, desc, lugar, t
     est_inc = "En Evaluacion Comite" if duda_comite else ("Con Medida" if (gravedad == "Leve" or es_dir) else "Abierta")
     not_dir = 1 if (gravedad == "Leve" or es_dir) else 0
     with cursor() as (con, cur):
-        cur.execute("""INSERT INTO incidencias(alumno_id,periodo_id,fecha,hora,lugar,gravedad,codigo_ds,tipificacion,descripcion_objetiva,testigos,accion_inmediata,medida_tipo,medida_detalle,version_estudiante,version_apoderado,descargo_en,duda_comite,fecha_limite_comite,notificado_direccion,notificado_direccion_en,plazo_24h_limite,protocolo_violencia,presunta_infraccion_penal,derivado_psicologia,estado,registrado_por,created_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        cur.execute("INSERT INTO incidencias(alumno_id,periodo_id,fecha,hora,lugar,gravedad,codigo_ds,tipificacion,descripcion_objetiva,testigos,accion_inmediata,medida_tipo,medida_detalle,version_estudiante,version_apoderado,descargo_en,duda_comite,fecha_limite_comite,notificado_direccion,notificado_direccion_en,plazo_24h_limite,protocolo_violencia,presunta_infraccion_penal,derivado_psicologia,estado,registrado_por,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (idal, pid, hoy, hc, (lugar or "").strip() or "IIEE", gravedad, codigo_ds, tipificacion, desc.strip(), (testigos or "").strip(), (accion_inm or "").strip(), med_tipo, (medida_detalle or "").strip(), (version_est or "").strip(), (version_apo or "").strip(), ts if (version_est or version_apo) else None, 1 if duda_comite else 0, f_lim_com, not_dir, ts if not_dir else None, to_ts(ahora() + timedelta(hours=24)) if gravedad in ("Grave", "Muy Grave") else None, 1 if proc_violencia else 0, 1 if inf_penal else 0, 1 if der_psico else 0, est_inc, usuario["usuario"], ts))
         inc_id = cur.lastrowid
         avisos = [f"Derivado al Comite de Gestion del Bienestar (plazo 3 dias habiles hasta {f_lim_com}). Prohibido suspender mientras evalua (Num. 7.2.b)."] if duda_comite else _aplicar_escalamiento_tx(cur, idal, pid, inc_id, gravedad, codigo_ds, tipificacion, usuario)
-    auditar(usuario["usuario"], f"Registro incidencia {gravedad} ({codigo_ds}) alumno_id={idal}", tb="incidencias", rid=inc_id)
+        _auditar_tx(cur, usuario["usuario"], f"Registro incidencia {gravedad} ({codigo_ds}) alumno_id={idal}", tb="incidencias", rid=inc_id)
+    try: _hay_suspensiones_temporales_activas.clear()
+    except Exception: pass
     _backup_r2("tras incidencia", True)
     return True, f"Incidencia #{inc_id} registrada.", inc_id, avisos
 def resolver_duda_comite(inc_id, gravedad_final, codigo_ds, tipificacion, medida_det, usuario):
@@ -732,7 +802,9 @@ def resolver_duda_comite(inc_id, gravedad_final, codigo_ds, tipificacion, medida
         cur.execute("UPDATE incidencias SET gravedad=?,codigo_ds=?,tipificacion=?,duda_comite=0,comite_resuelto=1,medida_tipo=?,medida_detalle=?,estado='Con Medida',notificado_direccion=1,notificado_direccion_en=COALESCE(notificado_direccion_en,?),resuelto_por=?,resuelto_en=? WHERE id=?",
             (gravedad_final, codigo_ds, tipificacion, "Correctiva" if gravedad_final == "Leve" else "Sancionadora", medida_det, ts, usuario["usuario"], ts, inc_id))
         avisos = _aplicar_escalamiento_tx(cur, row["alumno_id"], row["periodo_id"], inc_id, gravedad_final, codigo_ds, tipificacion, usuario)
-    auditar(usuario["usuario"], f"Comite dirimio incidencia id={inc_id} -> {gravedad_final}", tb="incidencias", rid=inc_id)
+        _auditar_tx(cur, usuario["usuario"], f"Comite dirimio incidencia id={inc_id} -> {gravedad_final}", tb="incidencias", rid=inc_id)
+    try: _hay_suspensiones_temporales_activas.clear()
+    except Exception: pass
     return True, f"Comité resolvió como falta {gravedad_final}.", avisos
 def guardar_descargo_incidencia(inc_id, version_est, version_apo, usuario):
     escribir("UPDATE incidencias SET version_estudiante=?,version_apoderado=?,descargo_en=? WHERE id=?", ((version_est or "").strip(), (version_apo or "").strip(), timestamp_str(), inc_id))
@@ -741,6 +813,8 @@ def guardar_descargo_incidencia(inc_id, version_est, version_apo, usuario):
 def levantar_suspension(susp_id, usuario, motivo):
     if not (motivo or "").strip(): return False, "El motivo es obligatorio."
     escribir("UPDATE suspensiones SET activo=0,levantado_por=?,levantado_en=?,motivo_levantamiento=? WHERE id=?", (usuario["usuario"], timestamp_str(), motivo.strip(), susp_id))
+    try: _hay_suspensiones_temporales_activas.clear()
+    except Exception: pass
     auditar(usuario["usuario"], f"Levanto sancion id={susp_id}: {motivo.strip()}", tb="suspensiones", rid=susp_id)
     return True, "Medida actualizada/levantada."
 def emitir_separacion_definitiva(idal, inc_id, motivo, usuario, notif_ugel=False):
@@ -750,7 +824,9 @@ def emitir_separacion_definitiva(idal, inc_id, motivo, usuario, notif_ugel=False
     with cursor() as (con, cur):
         cur.execute("INSERT INTO suspensiones(alumno_id,periodo_id,incidencia_id,tipo,dias_habiles,fecha_inicio,motivo,activo,notificado_ugel,creado_por,created_at) VALUES(?,?,?,'Separacion Definitiva',0,?,?,1,?,?,?)",
             (idal, pid, inc_id, hoy_str(), motivo.strip(), 1 if notif_ugel else 0, usuario["usuario"], timestamp_str()))
-    auditar(usuario["usuario"], f"Emitio Separacion Definitiva alumno_id={idal}", tb="suspensiones", rid=idal)
+        _auditar_tx(cur, usuario["usuario"], f"Emitio Separacion Definitiva alumno_id={idal}", tb="suspensiones", rid=idal)
+    try: _hay_suspensiones_temporales_activas.clear()
+    except Exception: pass
     return True, "Separación Definitiva registrada. Recuerda comunicar a la familia y UGEL (Num. 8.3.2.c) y respetar el plazo de 3 días hábiles para reconsideración (Num. 9.2)."
 def registrar_reconsideracion(susp_id, idal, solicitante, fundamento, usuario):
     if not (fundamento or "").strip(): return False, "El fundamento de la reconsideración es obligatorio."
@@ -768,7 +844,10 @@ def resolver_reconsideracion(rec_id, fundada, detalle, usuario):
         cur.execute("UPDATE reconsideraciones SET estado=?,resuelto_por=?,resolucion_detalle=?,resuelto_en=? WHERE id=?", (est, usuario["usuario"], detalle.strip(), timestamp_str(), rec_id))
         if fundada:
             cur.execute("UPDATE suspensiones SET activo=0,levantado_por=?,levantado_en=?,motivo_levantamiento=? WHERE id=?", (usuario["usuario"], timestamp_str(), f"Reconsideracion fundada: {detalle.strip()}", rec["suspension_id"]))
-    auditar(usuario["usuario"], f"Resolvio reconsideracion id={rec_id} -> {est}", tb="reconsideraciones", rid=rec_id)
+        _auditar_tx(cur, usuario["usuario"], f"Resolvio reconsideracion id={rec_id} -> {est}", tb="reconsideraciones", rid=rec_id)
+    if fundada:
+        try: _hay_suspensiones_temporales_activas.clear()
+        except Exception: pass
     return True, f"Reconsideración resuelta como: {est}."
 def _url_whatsapp_toe(al, inc):
     tel = re.sub(r"\D", "", str(al.get("telefono_apoderado") or ""))
@@ -781,7 +860,8 @@ def _url_whatsapp_toe(al, inc):
     else:
         txt = f"I.E. Yarinacocha - Dirección / TOE: Sr(a). apoderado de {nom} ({al['grado']} {al['seccion']}), se le comunica formalmente (D.S. 021-2026-MINEDU Num. 9.1.b) la ocurrencia de una falta {inc['gravedad'].upper()} el {inc['fecha']} ({inc['tipificacion']}). Se convoca con carácter urgente a reunión en Dirección para informar los hechos, recibir descargos y establecer compromisos."
     return f"https://wa.me/{tel}?text={quote(txt)}"
-def generar_acta_incidencia_pdf(inc_id):
+@st.cache_data(ttl=300, max_entries=128)
+def _generar_acta_incidencia_pdf_cached(inc_id, estado, descargo_en, medida_detalle):
     from reportlab.lib import colors; from reportlab.lib.pagesizes import A4; from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle; from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle; from reportlab.lib.units import cm
     inc = _cur_one("SELECT * FROM incidencias WHERE id=?", (inc_id,))
     if not inc: return None
@@ -818,58 +898,79 @@ def generar_acta_incidencia_pdf(inc_id):
         el += [Paragraph(f"<b>{tit_sec}</b>", e_lbl), Paragraph(str(val_sec).replace("\n", "<br/>"), e_txt), Spacer(1, 6)]
     el += [Spacer(1, 24), Table([["_________________________", "_________________________", "_________________________"], ["Docente / Auxiliar", "Director / Comité Bienestar", "Padre / Madre / Apoderado"]], colWidths=[5.6*cm, 5.8*cm, 5.6*cm], style=[('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('FONTSIZE', (0, 0), (-1, -1), 8)])]
     pie = _pdf_pie_cb(); doc.build(el, onFirstPage=pie, onLaterPages=pie); buf.seek(0); return buf.getvalue()
+def generar_acta_incidencia_pdf(inc_id):
+    row = _cur_one("SELECT estado,descargo_en,medida_detalle FROM incidencias WHERE id=?", (inc_id,))
+    if not row: return None
+    return _generar_acta_incidencia_pdf_cached(int(inc_id), row["estado"] or "", row["descargo_en"] or "", row["medida_detalle"] or "")
 def registrar_entrada(dni, usuario, origen="qr"):
     dni = (dni or "").strip()
     if not re.fullmatch(r"\d{8}", dni): return False, "ERROR", "DNI invalido", {}
-    al = _buscar_alumno_por_dni(dni)
-    if not al: return False, "ERROR", "DNI no encontrado", {}
-    sanc = _sancion_activa_alumno(al["id"])
-    alertas_toe = _alertas_disciplinarias_qr(al["id"])
-    if sanc and sanc["tipo"] == "Separacion Definitiva":
-        auditar(usuario["usuario"], "Escaneo alumno con Separacion Definitiva DNI " + dni, tb="suspensiones", rid=al["id"])
-        return False, "BLOQUEADO", _nombre_completo(al) + " | SEPARACION DEFINITIVA (Num. 8.3.2.c) - Derivar a Direccion", {"alumno": al, "motivo": sanc["motivo"], "es_sancion_disciplinaria": True, "sancion": sanc, "alerta_toe": alertas_toe}
-    if sanc and sanc["tipo"] == "Suspension Temporal":
-        auditar(usuario["usuario"], "Escaneo alumno suspendido DNI " + dni, tb="suspensiones", rid=al["id"])
-        return False, "BLOQUEADO", _nombre_completo(al) + f" | SUSPENDIDO hasta {sanc['fecha_fin']} ({sanc['motivo']}) - Retener y llevar a Direccion", {"alumno": al, "motivo": sanc["motivo"], "es_sancion_disciplinaria": True, "sancion": sanc, "alerta_toe": alertas_toe}
-    bloq = alumno_bloqueado(al["id"])
-    if bloq: auditar(usuario["usuario"], "Intento escaneo bloqueado DNI " + dni, tb="bloqueos", rid=al["id"]); return False, "BLOQUEADO", _nombre_completo(al) + " | BLOQUEADO - retener y llevar a Direccion", {"alumno": al, "motivo": bloq["motivo"], "alerta_toe": alertas_toe}
-    if al["turno"] == "Mañana" and datetime.strptime(hora_corta(), "%H:%M").time() >= datetime.strptime("08:00", "%H:%M").time():
-        if st.session_state.get("_psico_preguntar") and st.session_state.get("_psico_dni") == dni:
-            st.session_state["_psico_preguntar"], st.session_state["_psico_dni"] = False, None
-            estado_forzado = "Puntual" if st.session_state.get("_psico_afirmativo") else None; st.session_state["_psico_afirmativo"] = False
-        else: st.session_state["_psico_preguntar"], st.session_state["_psico_dni"], st.session_state["_psico_timestamp"] = True, dni, time.time(); return False, "PREGUNTA_PSICO", "", {"alumno": al, "alerta_toe": alertas_toe}
-    else:
-        estado_forzado = None
-        for k in ("_psico_preguntar", "_psico_dni", "_psico_afirmativo"): st.session_state.pop(k, None)
-    reincidente = _es_reincidente(al["id"]); limite = calcular_limite(reincidente); n_previas = contar_tardanzas_desde_ultimo_desbloqueo(al["id"])
-    if n_previas >= limite:
-        if not bloq: crear_bloqueo(al["id"], f"{n_previas} tardanza(s) acumulada(s) - reincidente={reincidente}", usuario, "automatico")
-        auditar(usuario["usuario"], "Intento escaneo bloqueado DNI " + dni, tb="bloqueos", rid=al["id"])
-        return False, "BLOQUEADO", _nombre_completo(al) + " | BLOQUEADO (alcanzó el limite de tardanzas) - retener", {"alumno": al, "motivo": "limite alcanzado", "alerta_toe": alertas_toe}
-    fecha_str, fecha_d, ha, per = hoy_str(), hoy_date(), hora_corta(), obtener_periodo_activo(); pid = per["id"] if per else None
-    if _cur_one("SELECT id FROM dias_especiales WHERE fecha=? AND activo=1 AND tipo='feriado' LIMIT 1", (fecha_d,)): return False, "ERROR", "Hoy es feriado, no se registra", {}
-    v = ventana_activa_para_alumno(al["turno_id"], fecha_str, al["seccion_id"])
-    if not v: return False, "ERROR", _nombre_completo(al) + f" | Fuera de horario ({ha}). Ventana cerrada.", {"alumno": al, "alerta_toe": alertas_toe}
-    permiso, tipo_real = hay_permiso_activo(al["id"], fecha_str), v["tipo"]
-    if v.get("es_evento") and v["tipo"] == VENT_CLASES: tipo_real = VENT_CLASES if v.get("contar_como_clases") else TIPO_ASIST_EVENTO
-    dia_id, ev_nombre = v.get("dia_especial_id"), v.get("evento_nombre")
+    fecha_str, fecha_d, ha = hoy_str(), hoy_date(), hora_corta()
+    per = obtener_periodo_activo(); pid = per["id"] if per else None
     with cursor() as (con, cur):
-        cur.execute("SELECT id,estado FROM asistencias WHERE alumno_id=? AND fecha=? AND tipo=?", (al["id"], fecha_d, tipo_real)); ex = cur.fetchone()
+        r_al = cur.execute("SELECT a.id,a.dni,a.nombres,a.apellido_paterno,a.apellido_materno,s.id AS seccion_id,s.nombre AS seccion,g.nombre AS grado,t.id AS turno_id,t.nombre AS turno FROM alumnos a JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE a.dni=? AND a.activo=1", (dni,)).fetchone()
+        if not r_al: return False, "ERROR", "DNI no encontrado", {}
+        al = dict(r_al)
+        r_toe = _resumen_toe_alumno(al["id"], cur=cur)
+        sanc, alertas_toe = r_toe["sancion_activa"], _alertas_disciplinarias_qr(al["id"], r_toe=r_toe)
+        if sanc and sanc["tipo"] == "Separacion Definitiva":
+            _auditar_tx(cur, usuario["usuario"], "Escaneo alumno con Separacion Definitiva DNI " + dni, tb="suspensiones", rid=al["id"])
+            return False, "BLOQUEADO", _nombre_completo(al) + " | SEPARACION DEFINITIVA (Num. 8.3.2.c) - Derivar a Direccion", {"alumno": al, "motivo": sanc["motivo"], "es_sancion_disciplinaria": True, "sancion": sanc, "alerta_toe": alertas_toe}
+        if sanc and sanc["tipo"] == "Suspension Temporal":
+            _auditar_tx(cur, usuario["usuario"], "Escaneo alumno suspendido DNI " + dni, tb="suspensiones", rid=al["id"])
+            return False, "BLOQUEADO", _nombre_completo(al) + f" | SUSPENDIDO hasta {sanc['fecha_fin']} ({sanc['motivo']}) - Retener y llevar a Direccion", {"alumno": al, "motivo": sanc["motivo"], "es_sancion_disciplinaria": True, "sancion": sanc, "alerta_toe": alertas_toe}
+        r_blq = cur.execute("SELECT * FROM bloqueos WHERE alumno_id=? AND activo=1 ORDER BY id DESC LIMIT 1", (al["id"],)).fetchone()
+        bloq = dict(r_blq) if r_blq else None
+        if bloq:
+            bloq["fecha_inicio"], bloq["fecha_fin"] = fmt_date(bloq.get("fecha_inicio")), fmt_ts(bloq.get("fecha_fin"))
+            _auditar_tx(cur, usuario["usuario"], "Intento escaneo bloqueado DNI " + dni, tb="bloqueos", rid=al["id"])
+            return False, "BLOQUEADO", _nombre_completo(al) + " | BLOQUEADO - retener y llevar a Direccion", {"alumno": al, "motivo": bloq["motivo"], "alerta_toe": alertas_toe}
+        if al["turno"] == "Mañana" and ha >= "08:00":
+            if st.session_state.get("_psico_preguntar") and st.session_state.get("_psico_dni") == dni:
+                st.session_state["_psico_preguntar"], st.session_state["_psico_dni"] = False, None
+                estado_forzado = "Puntual" if st.session_state.get("_psico_afirmativo") else None; st.session_state["_psico_afirmativo"] = False
+            else:
+                st.session_state["_psico_preguntar"], st.session_state["_psico_dni"], st.session_state["_psico_timestamp"] = True, dni, time.time()
+                return False, "PREGUNTA_PSICO", "", {"alumno": al, "alerta_toe": alertas_toe}
+        else:
+            estado_forzado = None
+            for k in ("_psico_preguntar", "_psico_dni", "_psico_afirmativo"): st.session_state.pop(k, None)
+        r_desb = cur.execute("SELECT fecha_fin FROM bloqueos WHERE alumno_id=? AND activo=0 AND fecha_fin IS NOT NULL ORDER BY fecha_fin DESC LIMIT 1", (al["id"],)).fetchone()
+        desde = r_desb["fecha_fin"] if r_desb else None
+        reincidente = desde is not None
+        limite = calcular_limite(reincidente)
+        if desde is None:
+            r_np = cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND periodo_id=?", (al["id"], pid)).fetchone() if pid is not None else cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0", (al["id"],)).fetchone()
+        else:
+            r_np = cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND fecha > ?", (al["id"], desde.date() if hasattr(desde, "date") else desde)).fetchone()
+        n_previas = (r_np["n"] or 0) if r_np else 0
+        if n_previas >= limite:
+            cur.execute("INSERT INTO bloqueos(alumno_id,motivo,activo,fecha_inicio,creado_por,origen) VALUES(?,?,1,?,?,'automatico')", (al["id"], f"{n_previas} tardanza(s) acumulada(s) - reincidente={reincidente}", fecha_str, usuario["usuario"]))
+            _auditar_tx(cur, usuario["usuario"], "Intento escaneo bloqueado DNI " + dni, tb="bloqueos", rid=al["id"])
+            return False, "BLOQUEADO", _nombre_completo(al) + " | BLOQUEADO (alcanzó el limite de tardanzas) - retener", {"alumno": al, "motivo": "limite alcanzado", "alerta_toe": alertas_toe}
+        if _feriado_hoy_info(fecha_str) is not None: return False, "ERROR", "Hoy es feriado, no se registra", {}
+        v = ventana_activa_para_alumno(al["turno_id"], fecha_str, al["seccion_id"])
+        if not v: return False, "ERROR", _nombre_completo(al) + f" | Fuera de horario ({ha}). Ventana cerrada.", {"alumno": al, "alerta_toe": alertas_toe}
+        permiso = cur.execute("SELECT 1 FROM permisos WHERE alumno_id=? AND activo=1 AND fecha_inicio<=? AND fecha_fin>=? LIMIT 1", (al["id"], fecha_d, fecha_d)).fetchone() is not None
+        tipo_real = v["tipo"]
+        if v.get("es_evento") and v["tipo"] == VENT_CLASES: tipo_real = VENT_CLASES if v.get("contar_como_clases") else TIPO_ASIST_EVENTO
+        dia_id, ev_nombre = v.get("dia_especial_id"), v.get("evento_nombre")
+        ex = cur.execute("SELECT id,estado FROM asistencias WHERE alumno_id=? AND fecha=? AND tipo=?", (al["id"], fecha_d, tipo_real)).fetchone()
         if ex: return False, "ERROR", _nombre_completo(al) + f" ya registro {tipo_real} hoy ({ex['estado']})", {"alumno": al, "alerta_toe": alertas_toe}
         if v["tipo"] == VENT_REF:
             try:
                 cur.execute("INSERT INTO asistencias(alumno_id,fecha,ventana_id,tipo,hora,estado,justificada,origen,periodo_id,dia_especial_id) VALUES(?,?,?,'reforzamiento',?,?,?,?,?,?)", (al["id"], fecha_d, v["id"], ha, REF_ASISTIO, 1 if permiso else 0, origen, pid, dia_id))
                 if al["turno"] == "Tarde":
-                    cur.execute("SELECT id FROM asistencias WHERE alumno_id=? AND fecha=? AND tipo='clases'", (al["id"], fecha_d))
-                    if not cur.fetchone(): cur.execute("INSERT INTO asistencias(alumno_id,fecha,ventana_id,tipo,hora,estado,justificada,origen,periodo_id,dia_especial_id) VALUES(?,?,NULL,'clases',?,'Puntual',?,?,?,?)", (al["id"], fecha_d, ha, 1 if permiso else 0, origen, pid, dia_id))
+                    if not cur.execute("SELECT id FROM asistencias WHERE alumno_id=? AND fecha=? AND tipo='clases'", (al["id"], fecha_d)).fetchone():
+                        cur.execute("INSERT INTO asistencias(alumno_id,fecha,ventana_id,tipo,hora,estado,justificada,origen,periodo_id,dia_especial_id) VALUES(?,?,NULL,'clases',?,'Puntual',?,?,?,?)", (al["id"], fecha_d, ha, 1 if permiso else 0, origen, pid, dia_id))
             except Exception as e:
                 if "unique" in str(e).lower() or "duplicate" in str(e).lower(): return False, "ERROR", _nombre_completo(al) + " ya registro reforzamiento hoy", {}
                 raise
             suf = " | Reforzamiento + Clases Puntual " if al["turno"] == "Tarde" else " | Asistio a reforzamiento "
             return True, "REFORZAMIENTO", _nombre_completo(al) + " | " + al["grado"] + " " + al["seccion"] + suf + ha, {"alumno": al, "evento_nombre": None, "alerta_toe": alertas_toe}
         if al["turno"] == "Tarde":
-            cur.execute("SELECT id,estado,hora FROM asistencias WHERE alumno_id=? AND fecha=? AND tipo IN ('clases','evento')", (al["id"], fecha_d))
-            if cur.fetchone(): return False, "ERROR", _nombre_completo(al) + " ya tiene registro hoy.", {"alumno": al, "alerta_toe": alertas_toe}
+            if cur.execute("SELECT id,estado,hora FROM asistencias WHERE alumno_id=? AND fecha=? AND tipo IN ('clases','evento')", (al["id"], fecha_d)).fetchone():
+                return False, "ERROR", _nombre_completo(al) + " ya tiene registro hoy.", {"alumno": al, "alerta_toe": alertas_toe}
         est = PUNTUAL if (estado_forzado == "Puntual" or ha <= v["hora_limite_efectiva"]) else TARDANZA
         just_final = 1 if permiso else 0
         try: cur.execute("INSERT INTO asistencias(alumno_id,fecha,ventana_id,tipo,hora,estado,justificada,origen,periodo_id,dia_especial_id) VALUES(?,?,?,?,?,?,?,?,?,?)", (al["id"], fecha_d, v["id"], tipo_real, ha, est, just_final, origen, pid, dia_id))
@@ -951,15 +1052,22 @@ def _procesar_escaneo(dni):
     st.session_state["_qr_sonido_pendiente"] = {"kind": sonido, "nonce": c, "ts": time.time()}
     if time.time() - st.session_state.get("_psico_timestamp", 0) > 60:
         for k in ("_psico_preguntar", "_psico_dni", "_psico_afirmativo"): st.session_state.pop(k, None)
-def escaner_qr_continuo(key="qr_scanner"):
-    result = None if st.session_state.get("_qr_desbloqueo_exitoso") else qr_scanner(key=f"qr_{key}_{st.session_state.get('_qr_mount_id', 0)}", on_scan=lambda: None)
+def _emitir_feedback_qr(kind):
+    if kind:
+        st.components.v1.html(f"<script>(function(){{try{{if(window.parent&&typeof window.parent.__qrFeedback==='function'){{window.parent.__qrFeedback('{kind}');}}else if(typeof window.__qrFeedback==='function'){{window.__qrFeedback('{kind}');}}}}catch(e){{}}}})();</script>", height=0)
+def escaner_qr_continuo(key="qr_scanner", scan_res=None, render_scanner=True):
+    if render_scanner:
+        sonido_ev = st.session_state.pop("_qr_sonido_pendiente", None)
+        result = None if st.session_state.get("_qr_desbloqueo_exitoso") else qr_scanner(key=f"qr_{key}_{st.session_state.get('_qr_mount_id', 0)}", on_scan=lambda: None, sound_event=sonido_ev)
+    else:
+        result = scan_res
     if result is not None and getattr(result, "qr_dni", None):
         dni, ult = str(result.qr_dni).strip(), st.session_state.get("_ultimo_qr_scan", {})
         if not (ult.get("dni") == dni and (time.time() - ult.get("ts", 0)) < 5.0):
             st.session_state["_ultimo_qr_scan"] = {"dni": dni, "ts": time.time()}; _procesar_escaneo(dni)
             if st.session_state.get("_qr_mensajes", [{}])[0].get("tipo") == "BLOQUEADO": st.rerun()
             kind = (st.session_state.get("_qr_sonido_pendiente") or {}).get("kind", "")
-            if kind: st.components.v1.html(f"<script>(function(){{try{{if(window.parent&&typeof window.parent.__qrFeedback==='function'){{window.parent.__qrFeedback('{kind}');}}}}catch(e){{}}}})();</script>", height=0); st.session_state.pop("_qr_sonido_pendiente", None)
+            if kind: _emitir_feedback_qr(kind); st.session_state.pop("_qr_sonido_pendiente", None)
     desbloq = st.session_state.get("_qr_desbloqueo_exitoso")
     if desbloq:
         st.success(f"**{desbloq['nombre']}** desbloqueado con éxito. **Vuelve a escanear su QR**.")
@@ -1027,9 +1135,12 @@ def perfil_alumno_datos(idal):
     tr = int(((da["tipo"] == "reforzamiento") & (da["estado"] == REF_ASISTIO)).sum()) if (he and "tipo" in da.columns) else 0
     reinc = _es_reincidente(idal)
     return {"alumno": a, "asistencias": da, "tardanzas": dt, "bloqueos": db, "permisos": dp, "justificaciones_previas": dj, "total_puntuales": tp, "total_faltas": tf, "total_tardanzas": tt, "total_ref_asistio": tr, "tard_injust": contar_tardanzas_injustificadas(idal), "n_ciclo": contar_tardanzas_desde_ultimo_desbloqueo(idal), "reincidente": reinc, "limite": calcular_limite(reinc), "bloqueado": alumno_bloqueado(idal) is not None}
-def _render_form_incidencia(al, usuario, kp="inc_form"):
+def _do_rerun(scope="app"):
+    if scope == "fragment": st.rerun(scope="fragment")
+    else: st.rerun()
+def _render_form_incidencia(al, usuario, kp="inc_form", r_toe=None, rerun_scope=None):
     st.subheader(f"Registro TOE — {_nombre_completo(al)}", icon=":material/post_add:")
-    r_toe = _resumen_toe_alumno(al["id"])
+    r_toe = r_toe if r_toe is not None else _resumen_toe_alumno(al["id"])
     _kpis([("Leves (ciclo)", r_toe["leves_pend"]), ("Graves (ciclo)", r_toe["graves_pend"]), ("Muy Graves", r_toe["total_muy_graves"]), ("Suspensiones", r_toe["total_suspensiones"])])
     if r_toe["leves_pend"] == 2: st.warning("Atención: con 1 falta leve más escalará a Falta Grave (7.3.1.b) y Suspensión de 3 días hábiles.", icon=":material/warning:")
     if r_toe["graves_pend"] == 2: st.warning("Atención: con 1 falta grave más escalará automáticamente a Falta Muy Grave.", icon=":material/warning:")
@@ -1057,7 +1168,10 @@ def _render_form_incidencia(al, usuario, kp="inc_form"):
         st.caption("Numeral X (10.1-10.4): Prohibido castigo físico/humillante o impedir ingreso físico por tardanza/presentación.")
         if st.form_submit_button("Registrar Incidencia TOE", type="primary", icon=":material/save:", use_container_width=True):
             ok, msg, inc_id, avisos = registrar_incidencia(al["id"], gravedad, cod_ds, tip_ds, desc, lugar, testigos, accion_inm, medida_final, usuario, duda_comite=duda_com, proc_violencia=proc_viol, inf_penal=inf_penal, der_psico=der_psi, version_est=v_est, version_apo=v_apo)
-            if ok: st.session_state[f"_{kp}_ultimo_res"] = {"inc_id": inc_id, "msg": msg, "avisos": avisos, "al_id": al["id"]}; st.rerun()
+            if ok:
+                st.session_state[f"_{kp}_ultimo_res"] = {"inc_id": inc_id, "msg": msg, "avisos": avisos, "al_id": al["id"]}
+                st.toast(msg, icon=":material/check_circle:")
+                if rerun_scope: _do_rerun(rerun_scope)
             else: st.error(msg, icon=":material/error:")
     ult_res = st.session_state.get(f"_{kp}_ultimo_res")
     if ult_res and ult_res.get("al_id") == al["id"]:
@@ -1070,14 +1184,17 @@ def _render_form_incidencia(al, usuario, kp="inc_form"):
                 cb1.download_button("Descargar Acta PDF (Num. 8.2)", pdf_acta, f"acta_incidencia_{inc_d['id']}_{al['dni']}.pdf", "application/pdf", key=f"{kp}_dl_pdf_{inc_d['id']}", icon=":material/picture_as_pdf:", use_container_width=True)
             if (wa_url := _url_whatsapp_toe(al, inc_d)):
                 cb2.link_button("Notificar por WhatsApp al apoderado", wa_url, icon=":material/chat:", use_container_width=True)
-def _render_perfil_incidencias(al, usuario, kp="pinc"):
+@st.fragment
+def _frag_perfil_incidencias(al, usuario, kp="pinc"):
+    av_k = f"_aviso_{kp}_{al['id']}"
+    _render_flash(av_k, banner=True)
     r_toe = _resumen_toe_alumno(al["id"])
-    for aler in _alertas_disciplinarias_qr(al["id"]):
+    for aler in _alertas_disciplinarias_qr(al["id"], r_toe=r_toe):
         (st.error if ("SUSPENSION" in aler or "SEPARACION" in aler) else st.warning)(aler, icon=":material/gavel:" if ("SUSPENSION" in aler or "SEPARACION" in aler) else ":material/warning:")
     est_disc = "SEPARACION DEFINITIVA" if r_toe["separacion_definitiva"] else ("SUSPENDIDO" if (r_toe["sancion_activa"] and r_toe["sancion_activa"]["tipo"] == "Suspension Temporal") else ("MATRICULA CONDICIONAL" if r_toe["matricula_condicional"] else "REGULAR"))
     _kpis([("Estado TOE", est_disc), ("Leves (ciclo)", r_toe["leves_pend"]), ("Graves (ciclo)", r_toe["graves_pend"]), ("Muy Graves", r_toe["total_muy_graves"]), ("Suspensiones", r_toe["total_suspensiones"])])
     with st.expander("Registrar nueva incidencia para este alumno", expanded=False, icon=":material/add_alert:"):
-        _render_form_incidencia(al, usuario, kp=f"{kp}_new")
+        _render_form_incidencia(al, usuario, kp=f"{kp}_new", r_toe=r_toe, rerun_scope="fragment")
     df_s = _safe_df(lambda: leer_df("SELECT * FROM suspensiones WHERE alumno_id=? ORDER BY id DESC", (al["id"],)))
     if not df_s.empty:
         with st.container(border=True):
@@ -1088,21 +1205,21 @@ def _render_perfil_incidencias(al, usuario, kp="pinc"):
                 if sr["activo"] == 1 and usuario["rol"] in ("Admin", "Direccion"):
                     with st.expander(f"Gestionar medida #{sr['id']}", icon=":material/tune:"):
                         mot_lev = st.text_input("Motivo para levantar / cerrar medida", key=f"{kp}_lev_m_{sr['id']}")
-                        if st.button("Levantar medida", key=f"{kp}_lev_b_{sr['id']}", icon=":material/lock_open:"): _ok_rerun(*levantar_suspension(int(sr["id"]), usuario, mot_lev))
+                        if st.button("Levantar medida", key=f"{kp}_lev_b_{sr['id']}", icon=":material/lock_open:"): _frag_ok_rerun(*levantar_suspension(int(sr["id"]), usuario, mot_lev), key=av_k)
                 if sr["tipo"] == "Separacion Definitiva":
                     recs = leer_df("SELECT * FROM reconsideraciones WHERE suspension_id=? ORDER BY id DESC", (int(sr["id"]),))
                     if recs.empty and sr["activo"] == 1:
                         with st.expander("Registrar Reconsideración (Num. 9.2 — plazo 3 días hábiles)", icon=":material/balance:"):
                             sol_r, fund_r = st.text_input("Solicitante (Padre/Madre/Tutor)", key=f"{kp}_rsol_{sr['id']}"), st.text_area("Fundamento de la reconsideración", key=f"{kp}_rfun_{sr['id']}")
-                            if st.button("Registrar Reconsideración", key=f"{kp}_rbtn_{sr['id']}", type="primary", icon=":material/save:"): _ok_rerun(*registrar_reconsideracion(int(sr["id"]), al["id"], sol_r, fund_r, usuario))
+                            if st.button("Registrar Reconsideración", key=f"{kp}_rbtn_{sr['id']}", type="primary", icon=":material/save:"): _frag_ok_rerun(*registrar_reconsideracion(int(sr["id"]), al["id"], sol_r, fund_r, usuario), key=av_k)
                     elif not recs.empty:
                         for _, rr in recs.iterrows():
                             st.info(f"Reconsideración #{rr['id']} ({rr['estado']}) | Solicitud: {rr['fecha_solicitud']} | Límite (5 días hábiles): {rr['fecha_limite_resolucion']}", icon=":material/balance:")
                             if rr["estado"] == "Pendiente" and usuario["rol"] in ("Admin", "Direccion"):
                                 det_r = st.text_input("Resolución (Director + Comité de Bienestar)", key=f"{kp}_rdet_{rr['id']}")
                                 rc1, rc2 = st.columns(2)
-                                if rc1.button("Declarar Fundada (Revocar)", key=f"{kp}_rf1_{rr['id']}", type="primary", icon=":material/check:", use_container_width=True): _ok_rerun(*resolver_reconsideracion(int(rr["id"]), True, det_r, usuario))
-                                if rc2.button("Declarar Infundada (Confirmar)", key=f"{kp}_rf2_{rr['id']}", icon=":material/close:", use_container_width=True): _ok_rerun(*resolver_reconsideracion(int(rr["id"]), False, det_r, usuario))
+                                if rc1.button("Declarar Fundada (Revocar)", key=f"{kp}_rf1_{rr['id']}", type="primary", icon=":material/check:", use_container_width=True): _frag_ok_rerun(*resolver_reconsideracion(int(rr["id"]), True, det_r, usuario), key=av_k)
+                                if rc2.button("Declarar Infundada (Confirmar)", key=f"{kp}_rf2_{rr['id']}", icon=":material/close:", use_container_width=True): _frag_ok_rerun(*resolver_reconsideracion(int(rr["id"]), False, det_r, usuario), key=av_k)
     if usuario["rol"] in ("Admin", "Direccion") and not r_toe["separacion_definitiva"]:
         with st.expander("Acción Directoral: Matrícula Condicional / Separación Definitiva (Num. 8.3.2.b-c)", icon=":material/admin_panel_settings:"):
             c_d1, c_d2 = st.columns(2)
@@ -1113,11 +1230,14 @@ def _render_perfil_incidencias(al, usuario, kp="pinc"):
                     else:
                         p = obtener_periodo_activo(); pid = p["id"] if p else None
                         escribir("INSERT INTO suspensiones(alumno_id,periodo_id,tipo,dias_habiles,fecha_inicio,motivo,activo,creado_por,created_at) VALUES(?,?,'Matricula Condicional',0,?,?,1,?,?)", (al["id"], pid, hoy_str(), mot_mc.strip(), usuario["usuario"], timestamp_str()))
-                        auditar(usuario["usuario"], f"Activo Matricula Condicional alumno_id={al['id']}", tb="suspensiones", rid=al["id"]); st.toast("Matrícula condicional activada.", icon=":material/check_circle:"); st.rerun()
+                        try: _hay_suspensiones_temporales_activas.clear()
+                        except Exception: pass
+                        auditar(usuario["usuario"], f"Activo Matricula Condicional alumno_id={al['id']}", tb="suspensiones", rid=al["id"])
+                        _frag_ok_rerun(True, "Matrícula condicional activada.", key=av_k)
             with c_d2:
                 mot_sd, notif_ug = st.text_input("Sustento Separación Definitiva (Num. 8.3.2.c)", key=f"{kp}_sd_m_{al['id']}"), st.checkbox("Comunicado a UGEL (continuidad educativa)", key=f"{kp}_sd_ug_{al['id']}")
                 if confirmar_accion(f"{kp}_sd_{al['id']}", "Emitir Separación Definitiva", "Confirmar separación definitiva (Num. 8.3.2.c)", icon=":material/gavel:"):
-                    _ok_rerun(*emitir_separacion_definitiva(al["id"], None, mot_sd, usuario, notif_ugel=notif_ug))
+                    _frag_ok_rerun(*emitir_separacion_definitiva(al["id"], None, mot_sd, usuario, notif_ugel=notif_ug), key=av_k)
     df_inc = _safe_df(lambda: leer_df("SELECT * FROM incidencias WHERE alumno_id=? ORDER BY id DESC", (al["id"],)))
     st.subheader("Historial de Incidencias (TOE)", icon=":material/history:")
     if df_inc.empty: st.info("Sin incidencias disciplinarias registradas para este alumno.", icon=":material/check_circle:"); return
@@ -1136,33 +1256,148 @@ def _render_perfil_incidencias(al, usuario, kp="pinc"):
                     gf, m_com = st.selectbox("Resolución Comité", ["Leve", "Grave", "Muy Grave"], key=f"{kp}_com_g_{inc_d['id']}"), st.text_input("Medida determinada", key=f"{kp}_com_m_{inc_d['id']}")
                     if st.button("Dirimir caso (Comité)", key=f"{kp}_com_b_{inc_d['id']}", type="primary", icon=":material/gavel:"):
                         ok, msg, _ = resolver_duda_comite(int(inc_d["id"]), gf, inc_d["codigo_ds"], inc_d["tipificacion"], m_com, usuario)
-                        if ok: st.toast(msg, icon=":material/check_circle:"); st.rerun()
-                        else: st.error(msg, icon=":material/error:")
+                        _frag_ok_rerun(ok, msg, key=av_k)
             if inc_d["gravedad"] in ("Grave", "Muy Grave") and not inc_d.get("notificado_direccion") and usuario["rol"] in ("Admin", "Direccion"):
                 if st.button("Marcar atendido/notificado por Dirección (24h)", key=f"{kp}_dir_{inc_d['id']}", icon=":material/verified:"):
                     escribir("UPDATE incidencias SET notificado_direccion=1,notificado_direccion_en=?,estado='Con Medida' WHERE id=?", (timestamp_str(), int(inc_d["id"])))
-                    st.toast("Marcado como atendido por Dirección.", icon=":material/verified:"); st.rerun()
+                    _frag_ok_rerun(True, "Marcado como atendido por Dirección.", key=av_k)
             with st.form(f"{kp}_desc_frm_{inc_d['id']}", border=False):
                 c_v1, c_v2 = st.columns(2)
                 ve = c_v1.text_input("Versión del estudiante (Num. 8.2)", value=inc_d.get("version_estudiante") or "", key=f"{kp}_ve_{inc_d['id']}")
                 va = c_v2.text_input("Versión del padre/apoderado (Num. 8.2)", value=inc_d.get("version_apoderado") or "", key=f"{kp}_va_{inc_d['id']}")
-                if st.form_submit_button("Guardar versiones / descargo", icon=":material/edit_note:"): _ok_rerun(*guardar_descargo_incidencia(int(inc_d["id"]), ve, va, usuario))
+                if st.form_submit_button("Guardar versiones / descargo", icon=":material/edit_note:"): _frag_ok_rerun(*guardar_descargo_incidencia(int(inc_d["id"]), ve, va, usuario), key=av_k)
             b1, b2 = st.columns(2)
             if (pdf_acta := generar_acta_incidencia_pdf(int(inc_d["id"]))):
                 b1.download_button("Acta Formal PDF", pdf_acta, f"acta_{inc_d['id']}_{al['dni']}.pdf", "application/pdf", key=f"{kp}_pdf_{inc_d['id']}", icon=":material/picture_as_pdf:", use_container_width=True)
             if (wa_u := _url_whatsapp_toe(al, inc_d)):
                 b2.link_button("WhatsApp Apoderado", wa_u, icon=":material/chat:", use_container_width=True)
+@st.cache_data(ttl=120, max_entries=128)
+def _df_a_xlsx_cached(df, hoja="Datos"):
+    return df_a_xlsx(df, hoja)
+@st.cache_data(ttl=120, max_entries=128)
+def _pdf_resumen_alumno_cached(idal, tp, tt, tf, tr, tard_injust, len_ast, just_sum, n_aux):
+    return pdf_resumen_alumno(idal)
+@st.fragment
+def _frag_perfil_asistencia(al_id, kp_base, usuario):
+    av_k = f"_aviso_asist_{al_id}"
+    _render_flash(av_k, banner=True)
+    d = perfil_alumno_datos(al_id)
+    if not d: st.warning("Alumno no encontrado.", icon=":material/person_off:"); return
+    al = d["alumno"]
+    _kpis([("Puntuales", d['total_puntuales']), ("Tardanzas", d['total_tardanzas']), ("Faltas", d['total_faltas']), ("Reforzamiento", d['total_ref_asistio']), ("Tard. Injust.", d['tard_injust'])])
+    _kpis([("Tard. ciclo", d['n_ciclo']), ("Límite permitido", d['limite']), ("Reincidente", "SI" if d['reincidente'] else "NO"), ("Bloqueado", "SI" if d['bloqueado'] else "NO")])
+    c_izq, c_der = st.columns(2)
+    with c_izq:
+        with st.container(border=True):
+            st.subheader("Bloqueo Manual (Asistencia)", icon=":material/lock:")
+            if d["bloqueado"]:
+                st.error("Este alumno está BLOQUEADO actualmente.", icon=":material/block:")
+                if st.button("Desbloquear Alumno Ahora", type="primary", use_container_width=True, key=f"{kp_base}_btn_desbloq_manual", icon=":material/lock_open:"):
+                    liberar_bloqueo(al["id"], usuario, "Desbloqueado manualmente desde perfil")
+                    _frag_ok_rerun(True, "Alumno desbloqueado.", key=av_k)
+            else:
+                st.info("El alumno no está bloqueado.", icon=":material/verified_user:")
+                motivo_m = st.text_input("Motivo del bloqueo manual (obligatorio)", key=f"{kp_base}_motivo_bloq_manual", placeholder="Ej: Tardanzas reiteradas...")
+                if st.button("Bloquear Alumno Ahora", type="primary", use_container_width=True, key=f"{kp_base}_btn_bloq_manual", icon=":material/block:"):
+                    if not motivo_m.strip(): st.error("El motivo es obligatorio.", icon=":material/error:")
+                    else:
+                        crear_bloqueo(al["id"], f"BLOQUEO MANUAL: {motivo_m.strip()}", usuario, origen="manual")
+                        st.session_state[av_k] = {"msg": f"Alumno {al['nombres']} bloqueado.", "tipo": "warning", "icon": ":material/block:"}; st.rerun(scope="fragment")
+    with c_der:
+        with st.container(border=True):
+            st.subheader("Documentos y Acciones", icon=":material/folder_open:")
+            if (pdf := pdf_carnet_alumno(al["dni"])): st.download_button("Carnet QR", pdf, f"carnet_{al['dni']}.pdf", "application/pdf", use_container_width=True, key=f"{kp_base}_acc_carnet", icon=":material/badge:")
+            da_df = d["asistencias"]
+            st.download_button("Historial (Excel)", _df_a_xlsx_cached(da_df, "Historial"), f"historial_{al['dni']}.xlsx", use_container_width=True, key=f"{kp_base}_acc_hist", icon=":material/table_view:")
+            just_sum = int(da_df["justificada"].sum()) if (not da_df.empty and "justificada" in da_df.columns) else 0
+            if (pdf_res := _pdf_resumen_alumno_cached(al["id"], d["total_puntuales"], d["total_tardanzas"], d["total_faltas"], d["total_ref_asistio"], d["tard_injust"], len(da_df), just_sum, usuario.get("nombres", "Sistema"))):
+                st.download_button("Resumen (PDF)", pdf_res, f"resumen_{al['dni']}.pdf", "application/pdf", use_container_width=True, key=f"{kp_base}_acc_res", icon=":material/picture_as_pdf:")
+            if usuario["rol"] == "Admin":
+                if al.get("activo", 1) == 1:
+                    if st.button("Desactivar Alumno", use_container_width=True, key=f"{kp_base}_acc_desac", icon=":material/person_off:"): st.session_state["_desac_al"] = True
+                elif st.button("Reactivar Alumno", use_container_width=True, key=f"{kp_base}_acc_reac", icon=":material/person_add:"): st.session_state["_reac_al"] = True
+    for sk, tit, chk, fn in [("_desac_al", "Confirmar desactivación", "¿Estás seguro de desactivar a este alumno?", retirar_alumno), ("_reac_al", "Confirmar reactivación", "¿Estás seguro de reactivar a este alumno?", reactivar_alumno)]:
+        if st.session_state.get(sk):
+            with st.expander(tit, expanded=True, icon=":material/warning:"):
+                if confirmar_accion(f"{kp_base}_{sk[1:]}", "Confirmar", chk):
+                    ok, msg = fn(al["id"], al["dni"], usuario); st.session_state.pop(sk, None); _ok_rerun(ok, msg)
+    with st.expander("Código QR del Alumno", icon=":material/qr_code_2:"): st.columns([1, 1, 1])[1].image(generar_qr_bytes(al["dni"]), width=220)
+    tabs = st.tabs([":material/event_available: Asistencias", ":material/schedule: Tardanzas", ":material/block: Bloqueos", ":material/event_busy: Permisos", ":material/assignment_turned_in: Justificaciones"])
+    with tabs[0]:
+        if d["asistencias"].empty: st.info("Sin asistencias.", icon=":material/info:")
+        else:
+            for _, ast in d["asistencias"].head(50).iterrows():
+                c1, c2, c3, c4 = st.columns([2, 3, 2, 1]); c1.write(f"**{ast['fecha']}**"); c2.write(str(ast['tipo']) + " - " + str(ast['estado']) + (" - " + str(ast['evento_nombre']) if ast['tipo'] == "evento" and ast.get("evento_nombre") else ""))
+                if ast["estado"] == "Falta":
+                    jf, jp = bool(ast["justificada"]) if not pd.isna(ast["justificada"]) else False, ast.get("justificado_por") or ""
+                    c3.write(("Justificada" + (" por " + str(jp) if jp else "")) if jf else "Sin justificar")
+                    if jf:
+                        if c4.button("Quitar", key=f"{kp_base}_quitar_{ast['id']}", icon=":material/undo:"): _frag_ok_rerun(*quitar_justificacion(ast["id"], usuario), key=av_k)
+                    else:
+                        puede, _ = _puede_justificar(fmt_date(ast["fecha"]), tipo_asistencia=FALTA, ventana_id=ast.get("ventana_id"))
+                        if puede:
+                            if c4.button("Justificar", key=f"{kp_base}_just_{ast['id']}", icon=":material/edit_note:"): st.session_state["justif_id"] = ast["id"]; st.rerun(scope="fragment")
+                        else: c4.caption("Cerrada")
+                else: c3.write("-")
+            if st.session_state.get("justif_id"):
+                jid = st.session_state["justif_id"]; st.divider(); obs = st.text_input("Observación (obligatoria)", key=f"{kp_base}_justif_obs"); cc1, cc2 = st.columns(2)
+                if cc1.button("Confirmar", type="primary", key=f"{kp_base}_justif_ok", icon=":material/check:", use_container_width=True):
+                    if not obs.strip(): st.error("La observación es obligatoria.", icon=":material/error:")
+                    else:
+                        ok, msg = justificar_asistencia(jid, obs, usuario)
+                        if ok: st.session_state.pop("justif_id", None)
+                        _frag_ok_rerun(ok, msg, key=av_k)
+                if cc2.button("Cancelar", key=f"{kp_base}_justif_can", icon=":material/close:", use_container_width=True): st.session_state.pop("justif_id", None); st.rerun(scope="fragment")
+    with tabs[1]:
+        if d["tardanzas"].empty: st.info("Sin tardanzas.", icon=":material/info:")
+        else: st.dataframe(d["tardanzas"], use_container_width=True, hide_index=True)
+    with tabs[2]:
+        if d["bloqueos"].empty: st.info("Sin bloqueos.", icon=":material/info:")
+        else: st.dataframe(d["bloqueos"], use_container_width=True, hide_index=True)
+    with tabs[3]:
+        if d["permisos"].empty: st.info("Sin permisos registrados.", icon=":material/info:")
+        else:
+            perm_fechas = [fmt_date(r["fecha"]) for r in _cur_all("SELECT fecha FROM asistencias WHERE alumno_id=? AND estado='Permiso'", (al["id"],))]
+            st.caption(f"{len(d['permisos'])} permiso(s). Solo se anulan PENDIENTES (futuros).")
+            for _, perm in d["permisos"].iterrows():
+                c1, c2, c3 = st.columns([4, 2, 1]); activo = bool(perm["activo"]) if not pd.isna(perm["activo"]) else False
+                fi_p, ff_p = to_date(perm['fecha_inicio']), to_date(perm['fecha_fin'])
+                aplicado = any(fi_p <= f <= ff_p for f in perm_fechas)
+                c1.write(f"**{perm['fecha_inicio']} → {perm['fecha_fin']}** — {perm['motivo']}"); c2.write("Anulado" if not activo else ("Aplicado" if aplicado else "Pendiente"))
+                if activo and not aplicado and c3.button("Anular", key=f"{kp_base}_anul_perm_{perm['id']}", icon=":material/cancel:"): st.session_state["_anular_perm_id"] = int(perm["id"]); st.rerun(scope="fragment")
+            if st.session_state.get("_anular_perm_id"):
+                pid = st.session_state["_anular_perm_id"]; st.warning("Vas a anular este permiso (pendiente).", icon=":material/warning:")
+                motivo_e = st.text_input("Motivo de anulación (opcional)", key=f"{kp_base}_anul_perm_motivo_{pid}")
+                if confirmar_accion(f"{kp_base}_anul_perm_{pid}", "Confirmar anulación", "¿Seguro de anular este permiso?"):
+                    ok, msg = eliminar_permiso(pid, usuario, motivo_e); st.session_state.pop("_anular_perm_id", None); _frag_ok_rerun(ok, msg, key=av_k)
+                if st.button("Cancelar", key=f"{kp_base}_anul_perm_cancel_{pid}", icon=":material/close:"): st.session_state.pop("_anular_perm_id", None); st.rerun(scope="fragment")
+    with tabs[4]:
+        if d["justificaciones_previas"].empty: st.info("Sin justificaciones previas.", icon=":material/info:")
+        else:
+            dj = d["justificaciones_previas"].copy()
+            dj["estado_txt"] = dj["aplicada"].apply(lambda v: "Aplicada" if str(v) == "1" else ("Anulada" if str(v) == "-1" else "Pendiente"))
+            st.caption(f"{len(dj)} justificación(es) previa(s). Solo se anulan las PENDIENTES.")
+            for _, jp in dj.iterrows():
+                c1, c2, c3, c4 = st.columns([3, 3, 2, 1]); c1.write(f"**{jp['fecha_objetivo']}**"); c2.write(jp["motivo"]); c3.write(jp["estado_txt"])
+                ap = int(jp["aplicada"]) if str(jp["aplicada"]).lstrip("-").isdigit() else 0
+                if ap == 0 and c4.button("Anular", key=f"{kp_base}_anul_jp_{jp['id']}", icon=":material/cancel:"): st.session_state["_anular_jp_id"] = int(jp["id"]); st.rerun(scope="fragment")
+                elif ap == -1 and c4.button("Reactivar", key=f"{kp_base}_reac_jp_{jp['id']}", icon=":material/restart_alt:"): st.session_state["_reactivar_jp_id"] = int(jp["id"]); st.rerun(scope="fragment")
+            for sk, tit_box, fn_box, btn_txt, chk_txt, inp_lbl, pref, is_warn in [("_anular_jp_id", "Vas a anular esta justificación previa (pendiente).", anular_justificacion_previa, "Confirmar anulación", "¿Seguro de anular esta justificación?", "Motivo de anulación (opcional)", "anul_jp", True), ("_reactivar_jp_id", "Vas a reactivar esta justificación previa (quedará pendiente).", reactivar_justificacion_previa, "Confirmar reactivación", "¿Seguro de reactivar esta justificación?", "Motivo nuevo (opcional)", "reac_jp", False)]:
+                if st.session_state.get(sk):
+                    jid = st.session_state[sk]; (st.warning if is_warn else st.info)(tit_box, icon=":material/warning:"); mot = st.text_input(inp_lbl, key=f"{kp_base}_{pref}_motivo_{jid}")
+                    if confirmar_accion(f"{kp_base}_{pref}_{jid}", btn_txt, chk_txt): ok, msg = fn_box(jid, usuario, mot); st.session_state.pop(sk, None); _frag_ok_rerun(ok, msg, key=av_k)
+                    if st.button("Cancelar", key=f"{kp_base}_{pref}_cancel_{jid}", icon=":material/close:"): st.session_state.pop(sk, None); st.rerun(scope="fragment")
 def _perfil_alumno(idal, desde_escaner=False):
-    d = perfil_alumno_datos(idal)
-    if not d: st.warning("Alumno no encontrado.", icon=":material/person_off:"); st.session_state.pop("perfil_alumno_id", None); return
-    al, usuario, r_toe = d["alumno"], st.session_state["user"], _resumen_toe_alumno(idal)
+    al = _get_al(idal)
+    if not al: st.warning("Alumno no encontrado.", icon=":material/person_off:"); st.session_state.pop("perfil_alumno_id", None); return
+    usuario, r_toe = st.session_state["user"], _resumen_toe_alumno(idal)
     if st.session_state.get("_perfil_ultimo_id") != idal:
-        for k in ("_anular_perm_id", "_anular_jp_id", "justif_id"): st.session_state.pop(k, None)
+        for k in ("_anular_perm_id", "_anular_jp_id", "_reactivar_jp_id", "justif_id"): st.session_state.pop(k, None)
     st.session_state["_perfil_ultimo_id"] = idal
     if not desde_escaner and st.button("Volver a la lista", key="volver_perfil", icon=":material/arrow_back:"):
         st.session_state.pop("perfil_alumno_id", None); st.session_state.pop("_perfil_ultimo_id", None); st.rerun()
     nombre, inicial = _nombre_completo(al), (al['apellido_paterno'] or al['nombres'] or "?")[0].upper()
-    est_asist = "BLOQUEADO" if d["bloqueado"] else "ACTIVO"
+    est_asist = "BLOQUEADO" if alumno_bloqueado(idal) is not None else "ACTIVO"
     est_toe = "SEPARACION DEFINITIVA" if r_toe["separacion_definitiva"] else ("SUSPENDIDO" if (r_toe["sancion_activa"] and r_toe["sancion_activa"]["tipo"] == "Suspension Temporal") else ("MATRICULA CONDICIONAL" if r_toe["matricula_condicional"] else "REGULAR"))
     with st.container(border=True):
         c1, c2, c3 = st.columns([1, 3, 2])
@@ -1172,104 +1407,8 @@ def _perfil_alumno(idal, desde_escaner=False):
         c3.markdown(f"**Apoderado:** {al['nombre_apoderado'] or '-'}  \n**Teléfono:** {al['telefono_apoderado'] or '-'}")
     kp_base = "scan_prof" if desde_escaner else "alum_prof"
     tab_asist, tab_inc = st.tabs([":material/fact_check: Perfil de Asistencia", ":material/gavel: Perfil de Incidencias (TOE)"])
-    with tab_inc: _render_perfil_incidencias(al, usuario, kp=f"{kp_base}_toe")
-    with tab_asist:
-        _kpis([("Puntuales", d['total_puntuales']), ("Tardanzas", d['total_tardanzas']), ("Faltas", d['total_faltas']), ("Reforzamiento", d['total_ref_asistio']), ("Tard. Injust.", d['tard_injust'])])
-        _kpis([("Tard. ciclo", d['n_ciclo']), ("Límite permitido", d['limite']), ("Reincidente", "SI" if d['reincidente'] else "NO"), ("Bloqueado", "SI" if d['bloqueado'] else "NO")])
-        c_izq, c_der = st.columns(2)
-        with c_izq:
-            with st.container(border=True):
-                st.subheader("Bloqueo Manual (Asistencia)", icon=":material/lock:")
-                if d["bloqueado"]:
-                    st.error("Este alumno está BLOQUEADO actualmente.", icon=":material/block:")
-                    if st.button("Desbloquear Alumno Ahora", type="primary", use_container_width=True, key=f"{kp_base}_btn_desbloq_manual", icon=":material/lock_open:"):
-                        liberar_bloqueo(al["id"], usuario, "Desbloqueado manualmente desde perfil"); st.toast("Alumno desbloqueado.", icon=":material/check_circle:"); st.rerun()
-                else:
-                    st.info("El alumno no está bloqueado.", icon=":material/verified_user:")
-                    motivo_m = st.text_input("Motivo del bloqueo manual (obligatorio)", key=f"{kp_base}_motivo_bloq_manual", placeholder="Ej: Tardanzas reiteradas...")
-                    if st.button("Bloquear Alumno Ahora", type="primary", use_container_width=True, key=f"{kp_base}_btn_bloq_manual", icon=":material/block:"):
-                        if not motivo_m.strip(): st.error("El motivo es obligatorio.", icon=":material/error:")
-                        else: crear_bloqueo(al["id"], f"BLOQUEO MANUAL: {motivo_m.strip()}", usuario, origen="manual"); st.toast(f"Alumno {al['nombres']} bloqueado.", icon=":material/block:"); st.rerun()
-        with c_der:
-            with st.container(border=True):
-                st.subheader("Documentos y Acciones", icon=":material/folder_open:")
-                if (pdf := pdf_carnet_alumno(al["dni"])): st.download_button("Carnet QR", pdf, f"carnet_{al['dni']}.pdf", "application/pdf", use_container_width=True, key=f"{kp_base}_acc_carnet", icon=":material/badge:")
-                st.download_button("Historial (Excel)", df_a_xlsx(d["asistencias"], "Historial"), f"historial_{al['dni']}.xlsx", use_container_width=True, key=f"{kp_base}_acc_hist", icon=":material/table_view:")
-                if (pdf_res := pdf_resumen_alumno(al["id"])): st.download_button("Resumen (PDF)", pdf_res, f"resumen_{al['dni']}.pdf", "application/pdf", use_container_width=True, key=f"{kp_base}_acc_res", icon=":material/picture_as_pdf:")
-                if usuario["rol"] == "Admin":
-                    if al.get("activo", 1) == 1:
-                        if st.button("Desactivar Alumno", use_container_width=True, key=f"{kp_base}_acc_desac", icon=":material/person_off:"): st.session_state["_desac_al"] = True
-                    elif st.button("Reactivar Alumno", use_container_width=True, key=f"{kp_base}_acc_reac", icon=":material/person_add:"): st.session_state["_reac_al"] = True
-        for sk, tit, chk, fn in [("_desac_al", "Confirmar desactivación", "¿Estás seguro de desactivar a este alumno?", retirar_alumno), ("_reac_al", "Confirmar reactivación", "¿Estás seguro de reactivar a este alumno?", reactivar_alumno)]:
-            if st.session_state.get(sk):
-                with st.expander(tit, expanded=True, icon=":material/warning:"):
-                    if confirmar_accion(f"{kp_base}_{sk[1:]}", "Confirmar", chk): _, msg = fn(al["id"], al["dni"], usuario); st.session_state.pop(sk, None); st.toast(msg); st.rerun()
-        with st.expander("Código QR del Alumno", icon=":material/qr_code_2:"): st.columns([1, 1, 1])[1].image(generar_qr(al["dni"]), width=220)
-        tabs = st.tabs([":material/event_available: Asistencias", ":material/schedule: Tardanzas", ":material/block: Bloqueos", ":material/event_busy: Permisos", ":material/assignment_turned_in: Justificaciones"])
-        with tabs[0]:
-            if d["asistencias"].empty: st.info("Sin asistencias.", icon=":material/info:")
-            else:
-                for _, ast in d["asistencias"].head(50).iterrows():
-                    c1, c2, c3, c4 = st.columns([2, 3, 2, 1]); c1.write(f"**{ast['fecha']}**"); c2.write(str(ast['tipo']) + " - " + str(ast['estado']) + (" - " + str(ast['evento_nombre']) if ast['tipo'] == "evento" and ast.get("evento_nombre") else ""))
-                    if ast["estado"] == "Falta":
-                        jf, jp = bool(ast["justificada"]) if not pd.isna(ast["justificada"]) else False, ast.get("justificado_por") or ""
-                        c3.write(("Justificada" + (" por " + str(jp) if jp else "")) if jf else "Sin justificar")
-                        if jf:
-                            if c4.button("Quitar", key=f"{kp_base}_quitar_{ast['id']}", icon=":material/undo:"): _ok_rerun(*quitar_justificacion(ast["id"], usuario))
-                        else:
-                            puede, _ = _puede_justificar(fmt_date(ast["fecha"]), tipo_asistencia=FALTA, ventana_id=ast.get("ventana_id"))
-                            if puede:
-                                if c4.button("Justificar", key=f"{kp_base}_just_{ast['id']}", icon=":material/edit_note:"): st.session_state["justif_id"] = ast["id"]; st.rerun()
-                            else: c4.caption("Cerrada")
-                    else: c3.write("-")
-                if st.session_state.get("justif_id"):
-                    jid = st.session_state["justif_id"]; st.divider(); obs = st.text_input("Observación (obligatoria)", key=f"{kp_base}_justif_obs"); cc1, cc2 = st.columns(2)
-                    if cc1.button("Confirmar", type="primary", key=f"{kp_base}_justif_ok", icon=":material/check:", use_container_width=True):
-                        if not obs.strip(): st.error("La observación es obligatoria.", icon=":material/error:")
-                        else:
-                            ok, msg = justificar_asistencia(jid, obs, usuario)
-                            if ok: st.session_state.pop("justif_id", None)
-                            _ok_rerun(ok, msg)
-                    if cc2.button("Cancelar", key=f"{kp_base}_justif_can", icon=":material/close:", use_container_width=True): st.session_state.pop("justif_id", None); st.rerun()
-        with tabs[1]:
-            if d["tardanzas"].empty: st.info("Sin tardanzas.", icon=":material/info:")
-            else: st.dataframe(d["tardanzas"], use_container_width=True, hide_index=True)
-        with tabs[2]:
-            if d["bloqueos"].empty: st.info("Sin bloqueos.", icon=":material/info:")
-            else: st.dataframe(d["bloqueos"], use_container_width=True, hide_index=True)
-        with tabs[3]:
-            if d["permisos"].empty: st.info("Sin permisos registrados.", icon=":material/info:")
-            else:
-                perm_fechas = [fmt_date(r["fecha"]) for r in _cur_all("SELECT fecha FROM asistencias WHERE alumno_id=? AND estado='Permiso'", (al["id"],))]
-                st.caption(f"{len(d['permisos'])} permiso(s). Solo se anulan PENDIENTES (futuros).")
-                for _, perm in d["permisos"].iterrows():
-                    c1, c2, c3 = st.columns([4, 2, 1]); activo = bool(perm["activo"]) if not pd.isna(perm["activo"]) else False
-                    fi_p, ff_p = to_date(perm['fecha_inicio']), to_date(perm['fecha_fin'])
-                    aplicado = any(fi_p <= f <= ff_p for f in perm_fechas)
-                    c1.write(f"**{perm['fecha_inicio']} → {perm['fecha_fin']}** — {perm['motivo']}"); c2.write("Anulado" if not activo else ("Aplicado" if aplicado else "Pendiente"))
-                    if activo and not aplicado and c3.button("Anular", key=f"{kp_base}_anul_perm_{perm['id']}", icon=":material/cancel:"): st.session_state["_anular_perm_id"] = int(perm["id"]); st.rerun()
-                if st.session_state.get("_anular_perm_id"):
-                    pid = st.session_state["_anular_perm_id"]; st.warning("Vas a anular este permiso (pendiente).", icon=":material/warning:")
-                    motivo_e = st.text_input("Motivo de anulación (opcional)", key=f"{kp_base}_anul_perm_motivo_{pid}")
-                    if confirmar_accion(f"{kp_base}_anul_perm_{pid}", "Confirmar anulación", "¿Seguro de anular este permiso?"):
-                        ok, msg = eliminar_permiso(pid, usuario, motivo_e); st.session_state.pop("_anular_perm_id", None); _ok_rerun(ok, msg)
-                    if st.button("Cancelar", key=f"{kp_base}_anul_perm_cancel_{pid}", icon=":material/close:"): st.session_state.pop("_anular_perm_id", None); st.rerun()
-        with tabs[4]:
-            if d["justificaciones_previas"].empty: st.info("Sin justificaciones previas.", icon=":material/info:")
-            else:
-                dj = d["justificaciones_previas"].copy()
-                dj["estado_txt"] = dj["aplicada"].apply(lambda v: "Aplicada" if str(v) == "1" else ("Anulada" if str(v) == "-1" else "Pendiente"))
-                st.caption(f"{len(dj)} justificación(es) previa(s). Solo se anulan las PENDIENTES.")
-                for _, jp in dj.iterrows():
-                    c1, c2, c3, c4 = st.columns([3, 3, 2, 1]); c1.write(f"**{jp['fecha_objetivo']}**"); c2.write(jp["motivo"]); c3.write(jp["estado_txt"])
-                    ap = int(jp["aplicada"]) if str(jp["aplicada"]).lstrip("-").isdigit() else 0
-                    if ap == 0 and c4.button("Anular", key=f"{kp_base}_anul_jp_{jp['id']}", icon=":material/cancel:"): st.session_state["_anular_jp_id"] = int(jp["id"]); st.rerun()
-                    elif ap == -1 and c4.button("Reactivar", key=f"{kp_base}_reac_jp_{jp['id']}", icon=":material/restart_alt:"): st.session_state["_reactivar_jp_id"] = int(jp["id"]); st.rerun()
-                for sk, tit_box, fn_box, btn_txt, chk_txt, inp_lbl, pref, is_warn in [("_anular_jp_id", "Vas a anular esta justificación previa (pendiente).", anular_justificacion_previa, "Confirmar anulación", "¿Seguro de anular esta justificación?", "Motivo de anulación (opcional)", "anul_jp", True), ("_reactivar_jp_id", "Vas a reactivar esta justificación previa (quedará pendiente).", reactivar_justificacion_previa, "Confirmar reactivación", "¿Seguro de reactivar esta justificación?", "Motivo nuevo (opcional)", "reac_jp", False)]:
-                    if st.session_state.get(sk):
-                        jid = st.session_state[sk]; (st.warning if is_warn else st.info)(tit_box, icon=":material/warning:"); mot = st.text_input(inp_lbl, key=f"{kp_base}_{pref}_motivo_{jid}")
-                        if confirmar_accion(f"{kp_base}_{pref}_{jid}", btn_txt, chk_txt): ok, msg = fn_box(jid, usuario, mot); st.session_state.pop(sk, None); _ok_rerun(ok, msg)
-                        if st.button("Cancelar", key=f"{kp_base}_{pref}_cancel_{jid}", icon=":material/close:"): st.session_state.pop(sk, None); st.rerun()
+    with tab_inc: _frag_perfil_incidencias(al, usuario, kp=f"{kp_base}_toe")
+    with tab_asist: _frag_perfil_asistencia(al["id"], kp_base, usuario)
 def metricas_dia_turno(fecha, id_turno):
     fd = to_date(fecha)
     with cursor() as (con, cur):
@@ -1461,15 +1600,25 @@ def _filas_alumnos_por_seccion(idsec): return _sql_al_full("a.seccion_id=? AND a
 def pdf_carnets_por_seccion(idsec): f = _filas_alumnos_por_seccion(idsec); return _render_carnets(f) if f else None
 def pdf_carnets_seleccionados(ids, titulo=None): return None if not ids else (_render_carnets(f, titulo) if (f := _sql_al_full(f"a.id IN ({','.join(['?']*len(ids))}) AND a.activo=1", tuple(ids), "ORDER BY a.apellido_paterno,a.apellido_materno")) else None)
 def pdf_carnets_todos(): f = _sql_al_full("a.activo=1", (), "ORDER BY t.nombre,g.nombre,s.nombre,a.apellido_paterno,a.apellido_materno"); return _render_carnets(f, "Carnets - Todos los salones") if f else None
-def pdf_carnet_individual(dni):
+@st.cache_data(ttl=300, max_entries=256)
+def _pdf_carnet_individual_cached(dni, nombres, ap_p, ap_m, grado, seccion, turno, per_txt):
     from reportlab.pdfgen import canvas as pdfcanvas; from reportlab.lib.pagesizes import mm; from reportlab.lib.utils import ImageReader
+    al = {"dni": dni, "nombres": nombres, "apellido_paterno": ap_p, "apellido_materno": ap_m, "grado": grado, "seccion": seccion, "turno": turno}
+    ib = BytesIO(); _generar_fotocheck_pil(al, Path("escudo.png") if Path("escudo.png").exists() else None).save(ib, format="PNG"); ib.seek(0)
+    w, h, buf = 85 * mm, 53 * mm, BytesIO(); c = pdfcanvas.Canvas(buf, pagesize=(w, h)); c.drawImage(ImageReader(ib), 0, 0, width=w, height=h); c.save(); buf.seek(0); return buf.getvalue()
+def pdf_carnet_individual(dni):
     filas = _sql_al_full("a.dni=? AND a.activo=1", (dni,))
     if not filas: return None
-    ib = BytesIO(); _generar_fotocheck_pil(filas[0], Path("escudo.png") if Path("escudo.png").exists() else None).save(ib, format="PNG"); ib.seek(0)
-    w, h, buf = 85 * mm, 53 * mm, BytesIO(); c = pdfcanvas.Canvas(buf, pagesize=(w, h)); c.drawImage(ImageReader(ib), 0, 0, width=w, height=h); c.save(); buf.seek(0); return buf.getvalue()
+    a = filas[0]; per = obtener_periodo_activo(); per_txt = per["nombre"] if per else str(ahora().year)
+    return _pdf_carnet_individual_cached(a["dni"], a.get("nombres") or "", a.get("apellido_paterno") or "", a.get("apellido_materno") or "", a.get("grado") or "", a.get("seccion") or "", a.get("turno") or "", per_txt)
+@st.cache_data(ttl=300, max_entries=256)
+def _pdf_carnet_alumno_cached(dni, nombres, ap_p, ap_m, grado, seccion, turno, per_txt):
+    return _render_carnets([{"dni": dni, "nombres": nombres, "apellido_paterno": ap_p, "apellido_materno": ap_m, "grado": grado, "seccion": seccion, "turno": turno}])
 def pdf_carnet_alumno(dni):
-    from reportlab.platypus import SimpleDocTemplate
-    filas = _sql_al_full("a.dni=? AND a.activo=1", (dni,)); return _render_carnets(filas) if filas else None
+    filas = _sql_al_full("a.dni=? AND a.activo=1", (dni,))
+    if not filas: return None
+    a = filas[0]; per = obtener_periodo_activo(); per_txt = per["nombre"] if per else str(ahora().year)
+    return _pdf_carnet_alumno_cached(a["dni"], a.get("nombres") or "", a.get("apellido_paterno") or "", a.get("apellido_materno") or "", a.get("grado") or "", a.get("seccion") or "", a.get("turno") or "", per_txt)
 def generar_pdf_tabla_ancha(df, titulo, subtitulo=None, fuente_chica=False):
     from reportlab.lib import colors; from reportlab.lib.pagesizes import A4; from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle; from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle; from reportlab.lib.units import cm
     buf = BytesIO(); doc = SimpleDocTemplate(buf, pagesize=A4, rightMargin=2*cm, leftMargin=2*cm, topMargin=2*cm, bottomMargin=2.5*cm); est = getSampleStyleSheet()
@@ -1531,27 +1680,38 @@ def df_a_xlsx_multilhoja(hojas):
     buf.seek(0); return buf.getvalue()
 def _hoja_faltaron_dia(fecha, ids_secs):
     todos_just, todos_injust, fd = [], [], to_date(fecha)
-    for idsec in ids_secs:
-        sec = _get_sec(idsec)
-        if not sec: continue
-        gs = f"{sec['grado']} {sec['seccion']}"
-        for flag, dest in [(1, todos_just), (0, todos_injust)]:
-            df_f = leer_df(f"SELECT a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS Alumno FROM alumnos a JOIN asistencias ast ON ast.alumno_id=a.id WHERE a.seccion_id=? AND a.activo=1 AND ast.fecha=? AND ast.tipo='clases' AND ast.estado='Falta' AND ast.justificada={flag} ORDER BY a.apellido_paterno,a.apellido_materno", (idsec, fd))
-            for _, r in df_f.iterrows(): dest.append({"Grado": gs, "Alumno": r["Alumno"]})
+    ids_lim = [int(x) for x in ids_secs if x is not None]
+    if ids_lim:
+        ph = ",".join("?" * len(ids_lim))
+        sec_map = {sid: _get_sec(sid) for sid in ids_lim}
+        rows = _cur_all(f"SELECT a.seccion_id,COALESCE(ast.justificada,0) AS justificada,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS Alumno FROM alumnos a JOIN asistencias ast ON ast.alumno_id=a.id WHERE a.seccion_id IN ({ph}) AND a.activo=1 AND ast.fecha=? AND ast.tipo='clases' AND ast.estado='Falta' ORDER BY a.apellido_paterno,a.apellido_materno", tuple(ids_lim) + (fd,))
+        por_sec = {}
+        for r in rows: por_sec.setdefault(r["seccion_id"], []).append(r)
+        for idsec in ids_lim:
+            sec = sec_map.get(idsec)
+            if not sec: continue
+            gs = f"{sec['grado']} {sec['seccion']}"
+            for r in por_sec.get(idsec, []):
+                (todos_just if int(r["justificada"] or 0) == 1 else todos_injust).append({"Grado": gs, "Alumno": r["Alumno"]})
     filas = [{"J_Grado": todos_just[i]["Grado"] if i < len(todos_just) else "", "J_Alumno": todos_just[i]["Alumno"] if i < len(todos_just) else "", "F_Grado": todos_injust[i]["Grado"] if i < len(todos_injust) else "", "F_Alumno": todos_injust[i]["Alumno"] if i < len(todos_injust) else ""} for i in range(max(len(todos_just), len(todos_injust)))]
     cols = ["Grado/Secc.", "Apellidos y Nombres (JUST)", "Grado/Secc. ", "Apellidos y Nombres (INJUST)"]
     return [(f"FALTAS DEL DIA {fecha}   | JUSTIFICADAS: {len(todos_just)}   | INJUSTIFICADAS: {len(todos_injust)}", pd.DataFrame(filas).rename(columns={"J_Grado": cols[0], "J_Alumno": cols[1], "F_Grado": cols[2], "F_Alumno": cols[3]}) if filas else pd.DataFrame(columns=cols))]
 def _generar_hojas_diario(fecha, ids_secs):
     hojas, fd = {}, to_date(fecha)
-    for idsec in ids_secs:
+    ids_lim = [int(x) for x in ids_secs if x is not None]
+    if not ids_lim: return {"ALUMNOS QUE FALTARON": _hoja_faltaron_dia(fecha, [])}
+    ph = ",".join("?" * len(ids_lim))
+    df_cl_all = leer_df(f"SELECT a.seccion_id,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'') AS Apellidos,a.nombres AS Nombres,CASE WHEN ast.estado IS NULL THEN '-' WHEN ast.estado='Puntual' THEN 'P' WHEN ast.estado='Tardanza' THEN 'T' WHEN ast.estado='Permiso' THEN 'PERMISO' WHEN ast.estado='Falta' AND ast.justificada=1 THEN 'J' WHEN ast.estado='Falta' THEN 'F' ELSE ast.estado END AS Estado FROM alumnos a LEFT JOIN asistencias ast ON ast.alumno_id=a.id AND ast.fecha=? AND ast.tipo IN ('clases','evento') WHERE a.seccion_id IN ({ph}) AND a.activo=1 ORDER BY a.apellido_paterno,a.apellido_materno", (fd,) + tuple(ids_lim))
+    df_rf_all = leer_df(f"SELECT a.seccion_id,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'') AS Apellidos,a.nombres AS Nombres,'Vino' AS Estado,COALESCE(ast.hora,'') AS Hora FROM alumnos a JOIN asistencias ast ON ast.alumno_id=a.id WHERE a.seccion_id IN ({ph}) AND a.activo=1 AND ast.fecha=? AND ast.tipo='reforzamiento' AND ast.estado='Asistio' ORDER BY a.apellido_paterno", tuple(ids_lim) + (fd,))
+    for idsec in ids_lim:
         sec = _get_sec(idsec)
         if not sec: continue
-        df_cl = leer_df("SELECT a.apellido_paterno||' '||COALESCE(a.apellido_materno,'') AS Apellidos,a.nombres AS Nombres,CASE WHEN ast.estado IS NULL THEN '-' WHEN ast.estado='Puntual' THEN 'P' WHEN ast.estado='Tardanza' THEN 'T' WHEN ast.estado='Permiso' THEN 'PERMISO' WHEN ast.estado='Falta' AND ast.justificada=1 THEN 'J' WHEN ast.estado='Falta' THEN 'F' ELSE ast.estado END AS Estado FROM alumnos a LEFT JOIN asistencias ast ON ast.alumno_id=a.id AND ast.fecha=? AND ast.tipo IN ('clases','evento') WHERE a.seccion_id=? AND a.activo=1 ORDER BY a.apellido_paterno,a.apellido_materno", (fd, idsec))
+        df_cl = df_cl_all[df_cl_all["seccion_id"] == idsec].drop(columns=["seccion_id"]).reset_index(drop=True) if not df_cl_all.empty else pd.DataFrame(columns=["Apellidos", "Nombres", "Estado"])
         if not df_cl.empty: df_cl.insert(0, "N", range(1, len(df_cl) + 1))
-        df_rf = leer_df("SELECT a.apellido_paterno||' '||COALESCE(a.apellido_materno,'') AS Apellidos,a.nombres AS Nombres,'Vino' AS Estado,COALESCE(ast.hora,'') AS Hora FROM alumnos a JOIN asistencias ast ON ast.alumno_id=a.id WHERE a.seccion_id=? AND a.activo=1 AND ast.fecha=? AND ast.tipo='reforzamiento' AND ast.estado='Asistio' ORDER BY a.apellido_paterno", (idsec, fd))
+        df_rf = df_rf_all[df_rf_all["seccion_id"] == idsec].drop(columns=["seccion_id"]).reset_index(drop=True) if not df_rf_all.empty else pd.DataFrame(columns=["Apellidos", "Nombres", "Estado", "Hora"])
         if not df_rf.empty: df_rf.insert(0, "N", range(1, len(df_rf) + 1))
         hojas[f"{sec['grado']} {sec['seccion']} - {sec['turno']}"] = [("ASISTENCIA DE CLASES   (P=Puntual | T=Tardanza | J=Falta just. | F=Falta | PERMISO=azul)", df_cl), ("ALUMNOS QUE VINIERON A REFORZAMIENTO", df_rf)]
-    return {"ALUMNOS QUE FALTARON": _hoja_faltaron_dia(fecha, ids_secs), **hojas}
+    return {"ALUMNOS QUE FALTARON": _hoja_faltaron_dia(fecha, ids_lim), **hojas}
 def _generar_hojas_mensual(mes, año, ids_secs):
     hojas, ult = {}, monthrange(año, mes)[1]; ini, fin = date(año, mes, 1), date(año, mes, ult)
     de_mes = {datetime.strptime(r["fecha"], "%Y-%m-%d").date() if isinstance(r["fecha"], str) else r["fecha"] for r in _cur_all("SELECT fecha FROM dias_especiales WHERE fecha BETWEEN ? AND ? AND activo=1 AND tipo='evento'", (ini, fin))}
@@ -1584,86 +1744,148 @@ def _generar_hojas_mensual(mes, año, ids_secs):
 @st.cache_data(ttl=30)
 def _conteo_alumnos_secciones():
     return {r["seccion_id"]: r["n"] for r in _cur_all("SELECT seccion_id,COUNT(*) AS n FROM alumnos WHERE activo=1 GROUP BY seccion_id")}
-def _selector_grado_seccion(clave, titulo="Elige el grado"):
+@st.cache_data(ttl=120)
+def _conteo_secciones_por_grado():
+    return {r["grado_id"]: r["n"] for r in _cur_all("SELECT grado_id,COUNT(*) AS n FROM secciones GROUP BY grado_id")}
+def _selector_grado_seccion(clave, titulo="Elige el grado", rerun_scope="app"):
     if (idsec := st.session_state.get(clave + "_idsec")): return idsec
     if (idg := st.session_state.get(clave + "_grado")):
         g = next((x for x in listar_grados() if x["id"] == idg), None)
-        if not g: st.session_state.pop(clave + "_grado", None); st.rerun(); return None
-        if st.button("Regresar a grados", key=clave + "_volver_g", icon=":material/arrow_back:"): st.session_state.pop(clave + "_grado", None); st.rerun()
+        if not g: st.session_state.pop(clave + "_grado", None); _do_rerun(rerun_scope); return None
+        if st.button("Regresar a grados", key=clave + "_volver_g", icon=":material/arrow_back:"): st.session_state.pop(clave + "_grado", None); _do_rerun(rerun_scope)
         st.subheader(f"Secciones de {g['nombre']}", icon=":material/grid_view:")
         secs, cnt = secciones_por_grado(g["id"]), _conteo_alumnos_secciones()
         if not secs: st.info("Sin secciones.", icon=":material/info:"); return None
         if (sel := _botones_lista(secs, lambda s: f"{s['nombre']} ({cnt.get(s['id'], 0)})", lambda s: f"{clave}_s_{s['id']}", 3)):
-            st.session_state[clave + "_idsec"] = sel["id"]; st.rerun()
+            st.session_state[clave + "_idsec"] = sel["id"]; _do_rerun(rerun_scope)
         return None
     st.subheader(titulo, icon=":material/school:"); grados = listar_grados()
     if not grados: st.info("No hay grados.", icon=":material/info:"); return None
-    if (sel_g := _botones_lista(grados, lambda g: f"{g['nombre']} ({len(secciones_por_grado(g['id']))})", lambda g: f"{clave}_g_{g['id']}", 3)):
-        st.session_state[clave + "_grado"] = sel_g["id"]; st.rerun()
+    cnt_g = _conteo_secciones_por_grado()
+    if (sel_g := _botones_lista(grados, lambda g: f"{g['nombre']} ({cnt_g.get(g['id'], 0)})", lambda g: f"{clave}_g_{g['id']}", 3)):
+        st.session_state[clave + "_grado"] = sel_g["id"]; _do_rerun(rerun_scope)
     return None
-def _selector_alumno_lista(clave, idsec, on_click_key):
+def _selector_alumno_lista(clave, idsec, on_click_key, rerun_scope="app"):
     sec = _get_sec(idsec)
-    if not sec: st.warning("Sección no encontrada.", icon=":material/warning:"); _reset_selector(clave); st.rerun(); return None
-    if st.button("Regresar a secciones", key=clave + "_volver_s", icon=":material/arrow_back:"): st.session_state.pop(clave + "_idsec", None); st.session_state.pop(on_click_key, None); st.rerun()
+    if not sec: st.warning("Sección no encontrada.", icon=":material/warning:"); _reset_selector(clave); _do_rerun(rerun_scope); return None
+    if st.button("Regresar a secciones", key=clave + "_volver_s", icon=":material/arrow_back:"): st.session_state.pop(clave + "_idsec", None); st.session_state.pop(on_click_key, None); _do_rerun(rerun_scope)
     st.subheader(f"{sec['grado']} {sec['seccion']} — Turno {sec['turno']}", icon=":material/groups:"); df = alumnos_de_seccion(idsec)
     if df.empty: st.info("Sin alumnos activos.", icon=":material/info:"); return None
     st.caption(f"{len(df)} alumnos. Selecciona un estudiante.")
     for _, al in df.iterrows():
-        if st.button(al["nombre_completo"], use_container_width=True, key=f"{clave}_al_{al['id']}", icon=":material/person:"): st.session_state[on_click_key] = al["id"]; st.rerun()
+        if st.button(al["nombre_completo"], use_container_width=True, key=f"{clave}_al_{al['id']}", icon=":material/person:"): st.session_state[on_click_key] = al["id"]; _do_rerun(rerun_scope)
     idal = st.session_state.get(on_click_key); return _get_al(idal) if idal else None
-def _selector_alumno_accion(clave, idsec, texto_boton, key_boton, on_click_key):
+def _selector_alumno_accion(clave, idsec, texto_boton, key_boton, on_click_key, rerun_scope="app"):
     sec = _get_sec(idsec)
-    if not sec: st.warning("Sección no encontrada.", icon=":material/warning:"); _reset_selector(clave); st.rerun(); return None
-    if st.button("Regresar a secciones", key=clave + "_volver_s", icon=":material/arrow_back:"): st.session_state.pop(clave + "_idsec", None); st.session_state.pop(on_click_key, None); st.rerun()
+    if not sec: st.warning("Sección no encontrada.", icon=":material/warning:"); _reset_selector(clave); _do_rerun(rerun_scope); return None
+    if st.button("Regresar a secciones", key=clave + "_volver_s", icon=":material/arrow_back:"): st.session_state.pop(clave + "_idsec", None); st.session_state.pop(on_click_key, None); _do_rerun(rerun_scope)
     st.subheader(f"{sec['grado']} {sec['seccion']} — Turno {sec['turno']}", icon=":material/groups:"); df = alumnos_de_seccion(idsec)
     if df.empty: st.info("Sin alumnos activos.", icon=":material/info:"); return None
     st.caption(f"{len(df)} alumnos. Selecciona '{texto_boton}'.")
     for _, al in df.iterrows():
         c1, c2 = st.columns([5, 1]); c1.markdown(f"<div style='padding:8px 0;font-size:15px;'>{al['nombre_completo']}</div>", unsafe_allow_html=True)
-        if c2.button(texto_boton, key=f"{key_boton}_{al['id']}", use_container_width=True, icon=":material/arrow_forward:"): st.session_state[on_click_key] = al["id"]; st.rerun()
+        if c2.button(texto_boton, key=f"{key_boton}_{al['id']}", use_container_width=True, icon=":material/arrow_forward:"): st.session_state[on_click_key] = al["id"]; _do_rerun(rerun_scope)
     idal = st.session_state.get(on_click_key); return _get_al(idal) if idal else None
 def _reset_selector(clave, on_click_key=None):
     for k in (clave + "_idsec", clave + "_grado"): st.session_state.pop(k, None)
     if on_click_key: st.session_state.pop(on_click_key, None)
 def _puerta_puede_operar(fecha):
-    fd = to_date(fecha); fer = _cur_one("SELECT descripcion FROM dias_especiales WHERE fecha=? AND activo=1 AND tipo='feriado' LIMIT 1", (fd,))
-    if fer: return False, f"Feriado / sin clases: {fer['descripcion'] or ''}.", None
-    if es_fin_de_semana() and _cur_one("SELECT COUNT(*) AS n FROM dias_especiales WHERE fecha=? AND activo=1 AND tipo='evento'", (fd,))["n"] == 0: return False, "Hoy no es día laboral.", None
+    fs = fmt_date(fecha); fer_desc = _feriado_hoy_info(fs)
+    if fer_desc is not None: return False, f"Feriado / sin clases: {fer_desc}.", None
+    if es_fin_de_semana() and not _eventos_del_dia(fs): return False, "Hoy no es día laboral.", None
     return True, "", None
-def _puerta_escanear(usuario, fecha):
+def _puerta_estado_asistencia(fecha):
     ok, msg, _ = _puerta_puede_operar(fecha)
-    if not ok: (st.info if "Feriado" in msg else st.warning)(msg, icon=":material/event_busy:"); return
-    ha, eventos = hora_corta(), _cur_all("SELECT d.descripcion,d.hora_entrada,COALESCE(t.nombre,'Ambos') AS turno,CASE WHEN (SELECT COUNT(*) FROM dias_especiales_secciones ds WHERE ds.dia_especial_id=d.id)>0 THEN 'algunas secciones' ELSE 'todo el colegio' END AS alcance FROM dias_especiales d LEFT JOIN turnos t ON d.turno_id=t.id WHERE d.fecha=? AND d.activo=1 AND d.tipo='evento' ORDER BY d.hora_entrada", (to_date(fecha),))
+    if not ok: return False, msg, [], []
+    ha, eventos = hora_corta(), _eventos_del_dia(fmt_date(fecha))
     ta = [{"turno": t["nombre"], "ventana": v["nombre"]} for t in listar_turnos() for v in listar_ventanas(t["id"]) if v["hora_apertura"] <= ha <= v["hora_cierre"]]
     for ev in eventos:
-        st.info(f"Evento: **{ev['descripcion']}** — entrada {fmt_time(ev['hora_entrada'])} — {ev['turno']} — {ev['alcance']}", icon=":material/event:")
-        ap = fmt_time(ev["hora_entrada"])
+        ap = ev.get("hora_entrada")
         if ap:
             hh, mm = map(int, ap.split(":"))
             ci = (datetime(2000, 1, 1, hh, mm) + timedelta(hours=HORAS_CIERRE_EVENTO)).strftime("%H:%M")
             if ap <= ha <= ci: ta.append({"turno": ev["turno"], "ventana": f"Evento: {ev['descripcion']}"})
+    return True, "", eventos, ta
+def _puerta_escanear(usuario, fecha, scan_res=None, render_scanner=True, estado_asist=None):
+    ok, msg, eventos, ta = estado_asist if estado_asist is not None else _puerta_estado_asistencia(fecha)
+    if not ok: (st.info if "Feriado" in msg else st.warning)(msg, icon=":material/event_busy:"); return
+    for ev in eventos:
+        st.info(f"Evento: **{ev['descripcion']}** — entrada {fmt_time(ev['hora_entrada'])} — {ev['turno']} — {ev['alcance']}", icon=":material/event:")
     if not ta: st.info("No hay ventanas activas en este momento.", icon=":material/schedule:"); return
     st.caption("Ventanas activas: " + " | ".join([f"{t['turno']} ({t['ventana']})" for t in ta]))
     if "puerta_qr_mount" not in st.session_state: st.session_state["puerta_qr_mount"] = 0
-    escaner_qr_continuo(key=f"puerta_qr_{st.session_state['puerta_qr_mount']}")
-def _puerta_manual_alumnos(idsec, usuario):
+    escaner_qr_continuo(key=f"puerta_qr_{st.session_state['puerta_qr_mount']}", scan_res=scan_res, render_scanner=render_scanner)
+def _pm_procesar_resultado(ok, tipo, msg, extra):
+    if tipo == "PREGUNTA_PSICO": return False
+    tp = "error" if tipo in ("BLOQUEADO", "ERROR") else ("warning" if tipo == "TARDANZA" else "success")
+    ic = ":material/block:" if tipo == "BLOQUEADO" else (":material/error:" if tipo == "ERROR" else (":material/schedule:" if tipo == "TARDANZA" else ":material/check_circle:"))
+    al_toe = (extra or {}).get("alerta_toe") or []
+    txt = msg + (" | " + " / ".join(al_toe) if al_toe else "")
+    st.session_state["_pm_aviso"] = {"msg": txt, "tipo": tp, "icon": ic}
+    return True
+def _puerta_manual_alumnos(idsec, usuario, rerun_scope="fragment"):
     sec = _get_sec(idsec)
     if not sec: st.warning("Sección no encontrada.", icon=":material/warning:"); return
-    if st.button("Regresar a secciones", key="pm_volver_s", icon=":material/arrow_back:"): st.session_state.pop("pm_sel_idsec", None); st.rerun()
-    st.subheader(f"{sec['grado']} {sec['seccion']} — Turno {sec['turno']}", icon=":material/groups:"); df = alumnos_de_seccion(idsec)
+    if st.button("Regresar a secciones", key="pm_volver_s", icon=":material/arrow_back:"):
+        st.session_state.pop("pm_sel_idsec", None); st.session_state.pop("_pm_aviso", None); st.session_state.pop("_pm_psico_pendiente", None); _do_rerun(rerun_scope)
+    st.subheader(f"{sec['grado']} {sec['seccion']} — Turno {sec['turno']}", icon=":material/groups:")
+    _render_flash("_pm_aviso", banner=True)
+    if (pend := st.session_state.get("_pm_psico_pendiente")):
+        st.warning(f"**{pend['nombre']}** está llegando después de las 08:00 AM. ¿Viene de cita psicológica?", icon=":material/psychology:")
+        cp1, cp2 = st.columns(2)
+        for col, lbl, afir, kf, kw in [(cp1, "Sí, es de psicología", True, "pm_psico_si", {"type": "primary"}), (cp2, "No, marcar tardanza", False, "pm_psico_no", {})]:
+            if col.button(lbl, key=kf, use_container_width=True, **kw):
+                st.session_state["_psico_preguntar"], st.session_state["_psico_dni"], st.session_state["_psico_afirmativo"] = True, pend["dni"], afir
+                st.session_state.pop("_pm_psico_pendiente", None)
+                ok_p, tp_p, msg_p, ext_p = registrar_entrada(pend["dni"], usuario, origen="manual")
+                _pm_procesar_resultado(ok_p, tp_p, msg_p, ext_p); _do_rerun(rerun_scope)
+    df = alumnos_de_seccion(idsec)
     if df.empty: st.info("Sin alumnos activos.", icon=":material/info:"); return
-    st.caption(f"{len(df)} alumnos. Marca cada estudiante al ingresar.")
+    fd, fd_s = hoy_date(), hoy_str()
+    asis_map, bloq_set, susp_map, perm_set = {}, set(), {}, set()
+    with cursor() as (con, cur):
+        for r in cur.execute("SELECT ast.alumno_id,ast.tipo,ast.estado,ast.hora FROM asistencias ast JOIN alumnos a ON ast.alumno_id=a.id WHERE a.seccion_id=? AND a.activo=1 AND ast.fecha=?", (idsec, fd)).fetchall():
+            aid = r["alumno_id"]; prev = asis_map.get(aid)
+            if not prev or r["tipo"] in ("clases", "evento"): asis_map[aid] = (r["tipo"], r["estado"], fmt_time(r["hora"]))
+        for r in cur.execute("SELECT b.alumno_id FROM bloqueos b JOIN alumnos a ON b.alumno_id=a.id WHERE a.seccion_id=? AND a.activo=1 AND b.activo=1", (idsec,)).fetchall(): bloq_set.add(r["alumno_id"])
+        for r in cur.execute("SELECT s.alumno_id,s.tipo FROM suspensiones s JOIN alumnos a ON s.alumno_id=a.id WHERE a.seccion_id=? AND a.activo=1 AND s.activo=1 AND (s.tipo!='Suspension Temporal' OR s.fecha_fin IS NULL OR s.fecha_fin>=?)", (idsec, fd_s)).fetchall(): susp_map[r["alumno_id"]] = r["tipo"]
+        for r in cur.execute("SELECT p.alumno_id FROM permisos p JOIN alumnos a ON p.alumno_id=a.id WHERE a.seccion_id=? AND a.activo=1 AND p.activo=1 AND p.fecha_inicio<=? AND p.fecha_fin>=?", (idsec, fd, fd)).fetchall(): perm_set.add(r["alumno_id"])
+    marcados = sum(1 for _, a_row in df.iterrows() if a_row["id"] in asis_map)
+    st.caption(f"**{len(df)} alumnos** · Marcados hoy: **{marcados}/{len(df)}** · Haz clic en Marcar al ingresar.")
     for _, al in df.iterrows():
-        c1, c2 = st.columns([5, 1]); c1.markdown(f"<div style='padding:8px 0;font-size:15px;'>{al['nombre_completo']}</div>", unsafe_allow_html=True)
-        if c2.button("Marcar", key=f"pm_marcar_{al['id']}", use_container_width=True, icon=":material/how_to_reg:"): _, _, msg, _ = registrar_entrada(al["dni"], usuario, origen="manual"); st.toast(msg, icon=":material/check_circle:"); st.rerun()
+        aid = al["id"]; c1, c2, c3 = st.columns([4, 2, 1.3])
+        c1.markdown(f"<div style='padding:8px 0;font-size:15px;'>{al['nombre_completo']}</div>", unsafe_allow_html=True)
+        if aid in asis_map:
+            tp_a, est_a, hr_a = asis_map[aid]
+            if est_a == PUNTUAL: st_txt = f":green[Puntual {hr_a}]"
+            elif est_a == TARDANZA: st_txt = f":orange[Tardanza {hr_a}]"
+            elif est_a == PERMISO: st_txt = ":blue[Permiso]"
+            elif est_a == REF_ASISTIO: st_txt = f":blue[Reforzamiento {hr_a}]"
+            else: st_txt = f"{est_a} {hr_a}"
+        elif aid in susp_map: st_txt = f":red[{susp_map[aid]}]"
+        elif aid in bloq_set: st_txt = ":red[Bloqueado]"
+        elif aid in perm_set: st_txt = ":blue[Con permiso]"
+        else: st_txt = ":gray[Sin marcar]"
+        c2.markdown(f"<div style='padding:8px 0;font-size:13px;'>{st_txt}</div>", unsafe_allow_html=True)
+        btn_tp = "primary" if aid not in asis_map else "secondary"
+        if c3.button("Marcar", key=f"pm_marcar_{aid}", use_container_width=True, type=btn_tp, icon=":material/how_to_reg:"):
+            ok, tipo, msg, extra = registrar_entrada(al["dni"], usuario, origen="manual")
+            if tipo == "PREGUNTA_PSICO":
+                st.session_state["_pm_psico_pendiente"] = {"dni": al["dni"], "nombre": al["nombre_completo"]}
+            else:
+                _pm_procesar_resultado(ok, tipo, msg, extra)
+            _do_rerun(rerun_scope)
+@st.fragment
 def _puerta_manual(usuario, fecha):
-    ok, msg, _ = _puerta_puede_operar(fecha)
+    ok, msg, eventos, ta = _puerta_estado_asistencia(fecha)
     if not ok: (st.info if "Feriado" in msg else st.warning)(msg, icon=":material/event_busy:"); return
-    ha, ta = hora_corta(), [{"turno_id": t["id"], "turno": t["nombre"], "ventana": v["nombre"]} for t in listar_turnos() for v in listar_ventanas(t["id"]) if v["hora_apertura"] <= hora_corta() <= v["hora_cierre"]]
+    for ev in eventos:
+        st.info(f"Evento: **{ev['descripcion']}** — entrada {fmt_time(ev['hora_entrada'])} — {ev['turno']} — {ev['alcance']}", icon=":material/event:")
     if not ta: st.info("No hay ventanas activas en este momento.", icon=":material/schedule:"); return
     st.caption("Ventanas activas: " + " | ".join([f"{t['turno']} ({t['ventana']})" for t in ta]))
     st.warning("El modo manual es solo para emergencias.", icon=":material/warning:")
-    if (idsec := _selector_grado_seccion("pm_sel", "Elige el grado")): _puerta_manual_alumnos(idsec, usuario)
+    if (idsec := _selector_grado_seccion("pm_sel", "Elige el grado", rerun_scope="fragment")): _puerta_manual_alumnos(idsec, usuario, rerun_scope="fragment")
+@st.fragment
 def _buscador_rapido_puerta():
     with st.expander("Buscador rápido de alumnos", expanded=False, icon=":material/search:"):
         busqueda = st.text_input("Nombre o DNI del alumno", placeholder="Ej: Carlos o 74105299", key="busqueda_puerta")
@@ -1684,19 +1906,19 @@ def _buscador_rapido_puerta():
                         elif est == "Falta": st.error(f"**{al['nombre_completo']}** - FALTÓ hoy", icon=":material/cancel:")
                     elif alumno_bloqueado(al["id"]): st.error(f"**{al['nombre_completo']}** - ESTÁ BLOQUEADO. Retener y derivar a Dirección.", icon=":material/block:")
                     else: st.info(f"**{al['nombre_completo']}** - Aún no tiene registro de asistencia hoy.", icon=":material/hourglass_empty:")
-def _escaner_toe_o_consulta(modo, cam_activa, usuario):
+def _escaner_toe_o_consulta(modo, cam_activa, usuario, scan_res=None, render_scanner=True):
     if cam_activa:
-        res = qr_scanner(key=f"qr_puerta_{st.session_state.get('puerta_qr_mount', 0)}", on_scan=lambda: None)
+        res = qr_scanner(key=f"qr_puerta_{st.session_state.get('puerta_qr_mount', 0)}", on_scan=lambda: None) if render_scanner else scan_res
         if res is not None and getattr(res, "qr_dni", None):
             dni, ult = str(res.qr_dni).strip(), st.session_state.get("_toe_ult_qr", {})
             if not (ult.get("dni") == dni and (time.time() - ult.get("ts", 0)) < 3.0):
                 st.session_state["_toe_ult_qr"] = {"dni": dni, "ts": time.time()}
                 if (al_f := _buscar_alumno_por_dni(dni)):
                     st.session_state["_toe_scan_al_id"] = al_f["id"]
-                    st.components.v1.html("<script>(function(){try{if(window.parent&&typeof window.parent.__qrFeedback==='function'){window.parent.__qrFeedback('puntual');}}catch(e){}})();</script>", height=0)
+                    _emitir_feedback_qr("puntual")
                 else:
                     st.error(f"DNI {dni} no encontrado.", icon=":material/error:")
-                    st.components.v1.html("<script>(function(){try{if(window.parent&&typeof window.parent.__qrFeedback==='function'){window.parent.__qrFeedback('error');}}catch(e){}})();</script>", height=0)
+                    _emitir_feedback_qr("error")
     else:
         st.info("Cámara apagada. Activa el interruptor para escanear QR o busca por DNI/nombre abajo.", icon=":material/videocam_off:")
     with st.expander("Buscar alumno manualmente", expanded=not cam_activa, icon=":material/person_search:"):
@@ -1716,10 +1938,13 @@ def _escaner_toe_o_consulta(modo, cam_activa, usuario):
     c_top1.success(f"Alumno: **{_nombre_completo(al)}** — {al['grado']} {al['seccion']} (DNI {al['dni']})", icon=":material/badge:")
     if c_top2.button("Limpiar / Otro", key="toe_limpiar_scan", icon=":material/refresh:", use_container_width=True):
         st.session_state.pop("_toe_scan_al_id", None); st.session_state.pop("_toe_cam_ultimo_res", None); st.rerun()
-    for aler in _alertas_disciplinarias_qr(al["id"]):
-        (st.error if ("SUSPENSION" in aler or "SEPARACION" in aler) else st.warning)(aler, icon=":material/gavel:" if ("SUSPENSION" in aler or "SEPARACION" in aler) else ":material/warning:")
-    if modo == "Incidencia": _render_form_incidencia(al, usuario, kp="toe_cam")
-    else: _perfil_alumno(al["id"], desde_escaner=True)
+    r_toe = _resumen_toe_alumno(al["id"])
+    if modo == "Incidencia":
+        for aler in _alertas_disciplinarias_qr(al["id"], r_toe=r_toe):
+            (st.error if ("SUSPENSION" in aler or "SEPARACION" in aler) else st.warning)(aler, icon=":material/gavel:" if ("SUSPENSION" in aler or "SEPARACION" in aler) else ":material/warning:")
+        _render_form_incidencia(al, usuario, kp="toe_cam", r_toe=r_toe)
+    else:
+        _perfil_alumno(al["id"], desde_escaner=True)
 def vista_puerta():
     usuario, fecha = st.session_state["user"], hoy_str()
     try: _control_faltas()
@@ -1732,14 +1957,32 @@ def vista_puerta():
         c_mod, c_sw = st.columns([4, 1])
         modo = c_mod.radio("Modo de operación", modos_disp, key="puerta_modo", horizontal=True)
         cam_activa = c_sw.toggle("Cámara", value=True, key="puerta_cam_activa") if modo != "Manual (Asistencias)" else False
-    if st.session_state.get("_ultimo_modo") != modo or st.session_state.get("_ultimo_cam_activa") != cam_activa:
-        st.session_state["puerta_qr_mount"] = st.session_state.get("puerta_qr_mount", 0) + 1
-        st.session_state["_ultimo_modo"], st.session_state["_ultimo_cam_activa"] = modo, cam_activa
-    if modo == "Asistencia":
-        if cam_activa: _puerta_escanear(usuario, fecha)
-        else: st.info("Cámara apagada. Activa el interruptor 'Cámara' para reanudar el escaneo.", icon=":material/videocam_off:")
-    elif modo in ("Incidencia", "Consulta Perfil"): _escaner_toe_o_consulta(modo, cam_activa, usuario)
-    else: _puerta_manual(usuario, fecha)
+    modo_ant = st.session_state.get("_ultimo_modo")
+    modo_cambio = (modo_ant is not None and modo_ant != modo)
+    st.session_state["_ultimo_modo"], st.session_state["_ultimo_cam_activa"] = modo, cam_activa
+    estado_asist = _puerta_estado_asistencia(fecha) if modo == "Asistencia" else None
+    puede_cam = cam_activa and (
+        (modo in ("Incidencia", "Consulta Perfil"))
+        or (modo == "Asistencia" and bool(estado_asist and estado_asist[0] and estado_asist[3]) and not st.session_state.get("_qr_desbloqueo_exitoso"))
+    )
+    with st.container():
+        if puede_cam:
+            sonido_ev = st.session_state.pop("_qr_sonido_pendiente", None)
+            scan_res = qr_scanner(key="puerta_qr_unico", on_scan=lambda: None, sound_event=sonido_ev)
+        else:
+            scan_res = None
+    if modo_cambio:
+        scan_res = None
+    with st.container():
+        if modo == "Asistencia":
+            if cam_activa or not (estado_asist and estado_asist[0] and estado_asist[3]):
+                _puerta_escanear(usuario, fecha, scan_res=scan_res, render_scanner=False, estado_asist=estado_asist)
+            else:
+                st.info("Cámara apagada. Activa el interruptor 'Cámara' para reanudar el escaneo.", icon=":material/videocam_off:")
+        elif modo in ("Incidencia", "Consulta Perfil"):
+            _escaner_toe_o_consulta(modo, cam_activa, usuario, scan_res=scan_res, render_scanner=False)
+        else:
+            _puerta_manual(usuario, fecha)
 def vista_bloqueados():
     _hud("Control de Bloqueados", "Retención por asistencia / tardanzas acumuladas", icon="block", badge="ASISTENCIA")
     usuario, df = st.session_state["user"], listar_bloqueados()
@@ -1764,7 +2007,7 @@ def vista_bloqueados():
     motivo = st.text_input("Motivo de desbloqueo (obligatorio)", key=f"bloq_motivo_{al['id']}")
     if confirmar_accion(f"bloq_{al['id']}", "Desbloquear alumno", "¿Seguro de desbloquear a este alumno?", icon=":material/lock_open:"):
         if not motivo.strip(): st.error("El motivo es obligatorio.", icon=":material/error:")
-        else: liberar_bloqueo(al["id"], usuario, motivo.strip()); st.toast(f"Alumno {al['nombres']} desbloqueado.", icon=":material/check_circle:"); _reset_selector(clave, "bloq_al_sel_id"); st.rerun()
+        else: liberar_bloqueo(al["id"], usuario, motivo.strip()); _flash(f"Alumno {al['nombres']} desbloqueado.", "success", ":material/check_circle:"); _reset_selector(clave, "bloq_al_sel_id"); st.rerun()
     if st.button("Cancelar", key=f"bloq_cancel_{al['id']}", icon=":material/close:"): _reset_selector(clave, "bloq_al_sel_id"); st.rerun()
 def vista_panel_direccion():
     try: _control_faltas()
@@ -1862,10 +2105,16 @@ def _rep_pantalla_tipos(idsec):
         st.divider(); tipo = st.session_state["rep_tipo"]
         if tipo in ("diario", "mensual"): _rep_mostrar_reporte(idsec, tipo, hoy - timedelta(days=30), hoy)
         elif tipo == "general": _rep_general_por_turno_admin()
+@st.fragment
 def _rep_mostrar_reporte(idsec, tipo, desde, hasta):
-    procesar_faltas_parciales(); sec = _get_sec(idsec)
+    _render_flash("_rep_aviso", banner=True)
+    _control_faltas(); sec = _get_sec(idsec)
     if not sec: st.warning("Sección no encontrada.", icon=":material/warning:"); st.session_state.pop("rep_idsec_val", None); st.session_state.pop("rep_tipo", None); st.rerun(); return
-    if st.button("Regresar a tipos de reporte", key="rep_volver_tipos_desde_mostrar", icon=":material/arrow_back:"): st.session_state.pop("rep_tipo", None); st.session_state.pop("rep_idsec_val", None); st.rerun()
+    c_back, c_act = st.columns([3, 1])
+    if c_back.button("Regresar a tipos de reporte", key="rep_volver_tipos_desde_mostrar", icon=":material/arrow_back:"): st.session_state.pop("rep_tipo", None); st.session_state.pop("rep_idsec_val", None); st.rerun()
+    if c_act.button("Actualizar faltas", key="rep_forzar_faltas", icon=":material/refresh:", use_container_width=True):
+        procesar_faltas_parciales(); st.session_state["_ultimo_control_faltas"] = time.time()
+        _frag_ok_rerun(True, "Faltas actualizadas.", key="_rep_aviso")
     if tipo == "diario":
         st.subheader(f"Reporte Diario — {sec['grado']} {sec['seccion']}", icon=":material/today:")
         fs = st.date_input("Selecciona el día del reporte", value=ahora().date(), key="rep_fecha_sel").strftime("%Y-%m-%d")
@@ -1878,8 +2127,8 @@ def _rep_mostrar_reporte(idsec, tipo, desde, hasta):
         hojas = _generar_hojas_mensual(ms, ans, [idsec])
         if not hojas: st.info("Sin datos para este mes.", icon=":material/info:"); return
         _rep_dl_btns(hojas, f"Cierre_mensual_{sec['grado']}_{sec['seccion']}_{MESES_ES[ms]}_{ans}", "mensual")
-    elif tipo == "general": _rep_general_por_turno_admin()
-def _rep_general_por_turno_admin():
+    elif tipo == "general": _rep_general_por_turno_admin_body()
+def _rep_general_por_turno_admin_body():
     st.subheader("Reporte General por Auxiliar", icon=":material/analytics:"); st.caption("Muestra todas las secciones del turno."); turnos = listar_turnos()
     if not turnos: st.info("Sin turnos configurados.", icon=":material/info:"); return
     ops = {t["nombre"]: t["id"] for t in turnos}; sel_t = st.selectbox("Turno", list(ops.keys()), key="repgen_turno"); id_t = ops[sel_t]
@@ -1908,6 +2157,9 @@ def _rep_general_por_turno_admin():
     df_exp = pd.DataFrame(filas); st.dataframe(df_exp, use_container_width=True, hide_index=True); c1, c2 = st.columns(2)
     c1.download_button("Descargar Excel", df_a_xlsx(df_exp, "General por auxiliar"), f"Reporte_general_{sel_t}_{desde}_{hasta}.xlsx", use_container_width=True, key="repgen_dl_x", icon=":material/table_view:")
     c2.download_button("Descargar PDF", generar_pdf_tabla_ancha(df_exp, f"Reporte general {sel_t}", f"{desde} a {hasta}"), f"Reporte_general_{sel_t}_{desde}_{hasta}.pdf", "application/pdf", use_container_width=True, key="repgen_dl_p", type="primary", icon=":material/picture_as_pdf:")
+@st.fragment
+def _rep_general_por_turno_admin():
+    _rep_general_por_turno_admin_body()
 def vista_reportes():
     _hud("Reportes y Consultas", "Exportación oficial PDF y Excel por sección o turno", icon="assessment", badge="REPORTES")
     usuario = st.session_state["user"]; rol = usuario["rol"]
@@ -1922,7 +2174,9 @@ def vista_reportes():
     if st.session_state.get("rep_tipo") and st.session_state.get("rep_idsec_val"): _rep_mostrar_reporte(st.session_state.get("rep_idsec_val"), st.session_state.get("rep_tipo"), ahora().date() - timedelta(days=30), ahora().date()); return
     if st.session_state.get("rep_idsec"): _rep_pantalla_tipos(st.session_state["rep_idsec"]); return
     _rep_seleccionar_seccion(usuario)
+@st.fragment
 def _frag_crear_alumno():
+    _render_flash("_al_crear_aviso", banner=True)
     st.subheader("Crear alumno manualmente", icon=":material/person_add:"); grados = listar_grados()
     if not grados: st.warning("No hay grados.", icon=":material/warning:"); return
     with st.container(border=True):
@@ -1937,8 +2191,10 @@ def _frag_crear_alumno():
                 ok, msg = crear_alumno(dni.strip(), nom.strip(), pat.strip(), mat.strip(), s["id"], apo.strip(), tel.strip(), st.session_state["user"])
                 if ok:
                     for k in ["nue_al_dni", "nue_al_nom", "nue_al_pat", "nue_al_mat", "nue_al_apo", "nue_al_tel"]: st.session_state.pop(k, None)
-                _ok_rerun(ok, msg)
+                _frag_ok_rerun(ok, msg, key="_al_crear_aviso")
+@st.fragment
 def _frag_editar_alumno():
+    _render_flash("_al_ed_aviso", banner=True)
     st.subheader("Editar alumno", icon=":material/edit:"); idg, ids, texto = filtros_grado_seccion_nombre("ed_al")
     if not (texto or idg): st.info("Selecciona un grado o busca por nombre/DNI para empezar.", icon=":material/info:"); return
     df = buscar_alumnos(texto, idg, ids, limite=50)
@@ -1955,7 +2211,8 @@ def _frag_editar_alumno():
         if (g and g["id"] != datos["grado_id"]) or (s and s["id"] != datos["seccion_id"]): st.warning(f"Mover de **{datos['grado']} {datos['seccion']}** -> **{g['nombre']} {s['nombre'] if s else '?'}**", icon=":material/swap_horiz:")
         if confirmar_accion(f"ed_al_{idal}", "Guardar cambios", "¿Estás seguro de guardar estos cambios?", icon=":material/save:"):
             if not g or not s: st.error("Selecciona grado y sección.", icon=":material/error:")
-            else: _ok_rerun(*editar_alumno(idal, apo, tel, s["id"], datos["dni"], st.session_state["user"]))
+            else: _frag_ok_rerun(*editar_alumno(idal, apo, tel, s["id"], datos["dni"], st.session_state["user"]), key="_al_ed_aviso")
+@st.fragment
 def _frag_listar_alumnos():
     idg, ids, texto = filtros_grado_seccion_nombre("list_al")
     if st.button("Buscar Alumnos", type="primary", use_container_width=True, icon=":material/search:"): st.session_state["_realizar_busqueda_alumnos"] = True
@@ -2003,11 +2260,14 @@ def vista_carnets():
         cnt = _conteo_alumnos_secciones(); os_map = {f"{s['nombre']} ({cnt.get(s['id'], 0)} alumnos)": s["id"] for s in secs}
         s_sel = st.selectbox("Selecciona la sección", list(os_map.keys()), key="carn_sec_selbox")
         if st.button("Entrar a la sección", type="primary", use_container_width=True, icon=":material/arrow_forward:"): st.session_state["carn_ver_seccion"] = os_map[s_sel]; st.rerun()
+@st.fragment
 def _carnets_ver_seccion(idsec):
     sec = _get_sec(idsec)
     if not sec: st.warning("Sección no encontrada.", icon=":material/warning:"); st.session_state.pop("carn_ver_seccion", None); return
     if st.button("Regresar a grados", key="carn_volver", icon=":material/arrow_back:"): st.session_state.pop("carn_ver_seccion", None); st.rerun()
-    st.subheader(f"{sec['grado']} {sec['seccion']} — Turno {sec['turno']}", icon=":material/groups:"); df = alumnos_de_seccion(idsec)
+    st.subheader(f"{sec['grado']} {sec['seccion']} — Turno {sec['turno']}", icon=":material/groups:")
+    _render_flash("_carn_aviso", banner=True)
+    df = alumnos_de_seccion(idsec)
     if df.empty: st.info("Sin alumnos activos.", icon=":material/info:"); return
     if "canasta_carnets" not in st.session_state: st.session_state["canasta_carnets"] = []
     with st.container(border=True):
@@ -2030,21 +2290,22 @@ def _carnets_ver_seccion(idsec):
                 og = {f"{r['nombre_completo']} - {r['grado']} {r['seccion']}": r["id"] for _, r in df_g.iterrows()}; ag_sel = st.selectbox("Selecciona alumno", list(og.keys()), key="global_al_sel")
                 if st.button("Agregar a la Lista", use_container_width=True, icon=":material/add_circle:"):
                     ida = og[ag_sel]
-                    if ida not in st.session_state["canasta_carnets"]: st.session_state["canasta_carnets"].append(ida); st.toast(f"{ag_sel} agregado.", icon=":material/check_circle:"); st.rerun()
+                    if ida not in st.session_state["canasta_carnets"]: st.session_state["canasta_carnets"].append(ida); _frag_ok_rerun(True, f"{ag_sel} agregado.", key="_carn_aviso")
                     else: st.warning("Ya está en la lista.", icon=":material/warning:")
         if (canasta := st.session_state["canasta_carnets"]):
             st.info(f"**{len(canasta)}** alumno(s) en la lista.", icon=":material/checklist:")
             detalles = [dict(r) for r in _cur_all(f"SELECT a.id,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS nombre,g.nombre AS grado,s.nombre AS seccion FROM alumnos a JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id WHERE a.id IN ({','.join('?'*len(canasta))})", canasta)]
             for d in detalles:
                 c1, c2 = st.columns([4, 1]); c1.write(f"{d['nombre']} ({d['grado']} {d['seccion']})")
-                if c2.button("Quitar", key=f"rm_canasta_{d['id']}", icon=":material/delete:", use_container_width=True): st.session_state["canasta_carnets"].remove(d["id"]); st.rerun()
+                if c2.button("Quitar", key=f"rm_canasta_{d['id']}", icon=":material/delete:", use_container_width=True): st.session_state["canasta_carnets"].remove(d["id"]); st.rerun(scope="fragment")
             c1, c2 = st.columns(2)
-            if c1.button("Vaciar Lista", use_container_width=True, icon=":material/delete_sweep:"): st.session_state["canasta_carnets"] = []; st.rerun()
+            if c1.button("Vaciar Lista", use_container_width=True, icon=":material/delete_sweep:"): st.session_state["canasta_carnets"] = []; st.rerun(scope="fragment")
             if c2.button("Generar PDF de la Lista", type="primary", use_container_width=True, icon=":material/picture_as_pdf:"):
                 with st.spinner("Generando PDF..."): pdf = pdf_carnets_seleccionados(canasta, titulo="Carnets Seleccionados")
                 if pdf: st.download_button("Guardar PDF Seleccionados", pdf, "carnets_seleccionados.pdf", "application/pdf", use_container_width=True, key="dl_canasta", icon=":material/download:")
-def vista_ventanas():
-    _hud("Ventanas Horarias", "Calibración de apertura, tolerancia puntual y cierre", icon="schedule", badge="HORARIOS")
+@st.fragment
+def _frag_ventanas_editor():
+    _render_flash("_vent_aviso", banner=True)
     opts_h = [f"{h:02d}:{m:02d}" for h in range(24) for m in range(0, 60, 5)]
     def _snap(hs):
         if hs in opts_h: return hs
@@ -2064,7 +2325,13 @@ def vista_ventanas():
                     if lim > ci: st.error("El límite puntual no puede ser mayor al cierre.", icon=":material/error:")
                     elif ap > lim: st.error("La apertura no puede ser mayor al límite.", icon=":material/error:")
                     elif choque: st.error("Hay un choque de horario. Ajusta las barras.", icon=":material/error:")
-                    else: escribir("UPDATE ventanas SET hora_apertura=?,hora_limite_puntual=?,hora_cierre=? WHERE id=?", (ap, lim, ci, v["id"])); _clear_caches(); auditar(st.session_state["user"]["usuario"], f"Edito ventana id={v['id']}"); st.toast("Ventana actualizada.", icon=":material/check_circle:"); st.rerun()
+                    else:
+                        escribir("UPDATE ventanas SET hora_apertura=?,hora_limite_puntual=?,hora_cierre=? WHERE id=?", (ap, lim, ci, v["id"]))
+                        _clear_caches(); auditar(st.session_state["user"]["usuario"], f"Edito ventana id={v['id']}")
+                        _frag_ok_rerun(True, "Ventana actualizada.", key="_vent_aviso")
+def vista_ventanas():
+    _hud("Ventanas Horarias", "Calibración de apertura, tolerancia puntual y cierre", icon="schedule", badge="HORARIOS")
+    _frag_ventanas_editor()
 def puede_gestionar_usuario(usuario_actual, id_objetivo):
     obj = _cur_one("SELECT id,rol,es_principal,usuario FROM usuarios WHERE id=?", (id_objetivo,))
     if not obj: return False, "Usuario no encontrado."
@@ -2086,8 +2353,10 @@ def _usuario_form_editar(idu):
                 else:
                     if p: cur.execute("UPDATE usuarios SET usuario=?,nombres=?,rol=?,password=?,activo=? WHERE id=?", (u_norm, n, r, hashear_password(p), 1 if act else 0, idu))
                     else: cur.execute("UPDATE usuarios SET usuario=?,nombres=?,rol=?,activo=? WHERE id=?", (u_norm, n, r, 1 if act else 0, idu))
-                    auditar(usuario["usuario"], "Edito usuario " + u_norm); st.session_state["_aviso_usuarios"] = {"tipo": "ok", "msg": "Usuario editado."}; st.session_state.pop(f"_editando_u_{idu}", None); st.rerun()
+                    _clear_caches(); auditar(usuario["usuario"], "Edito usuario " + u_norm); st.session_state.pop(f"_editando_u_{idu}", None); st.session_state.pop("_usuario_editando_activo", None); _frag_ok_rerun(True, "Usuario editado.", key="_aviso_usr_list")
+@st.fragment
 def _frag_usuarios_botones():
+    _render_flash("_aviso_usr_list", banner=True)
     usuario = st.session_state["user"]; sp = (usuario.get("es_principal") or 0) == 1
     st.subheader("Buscar Usuarios", icon=":material/manage_accounts:"); c1, c2 = st.columns(2)
     f_rol, f_nom = c1.selectbox("Filtrar por Rol", ["Todos", "Admin", "Direccion", "Auxiliar"], key="usr_filtro_rol"), c2.text_input("Buscar por nombre o usuario", key="usr_filtro_nombre", placeholder="Ej: admin")
@@ -2105,15 +2374,16 @@ def _frag_usuarios_botones():
         df_m = df_m[["nombres", "usuario", "rol_ui", "estado", "ultimo_login"]]; df_m.columns = ["Nombres", "Usuario", "Rol", "Estado", "Último Login"]
         st.dataframe(df_m, use_container_width=True, hide_index=True); st.divider(); st.subheader("Editar un usuario", icon=":material/edit:")
         ops = {f"{r['nombres']} ({r['usuario']})": r["id"] for _, r in df.iterrows()}; sel = st.selectbox("Selecciona el usuario", list(ops.keys()))
-        if st.button("Ver / Editar usuario seleccionado", use_container_width=True, icon=":material/edit_note:"): st.session_state["_usuario_editando_activo"] = ops[sel]; st.rerun()
+        if st.button("Ver / Editar usuario seleccionado", use_container_width=True, icon=":material/edit_note:"): st.session_state["_usuario_editando_activo"] = ops[sel]; st.rerun(scope="fragment")
     if (ue := st.session_state.get("_usuario_editando_activo")):
         st.divider(); ok, msg = puede_gestionar_usuario(usuario, ue)
         if not ok: st.warning(msg, icon=":material/warning:"); st.session_state.pop("_usuario_editando_activo", None)
         else: _usuario_form_editar(ue)
-        if st.button("Cancelar edición", key="cancel_edit_activo", icon=":material/close:"): st.session_state.pop("_usuario_editando_activo", None); st.rerun()
+        if st.button("Cancelar edición", key="cancel_edit_activo", icon=":material/close:"): st.session_state.pop("_usuario_editando_activo", None); st.rerun(scope="fragment")
+@st.fragment
 def _frag_usuarios_crear():
-    usuario = st.session_state["user"]; sp = (usuario.get("es_principal") or 0) == 1; st.subheader("Crear usuario", icon=":material/person_add:"); aviso = st.session_state.pop("_aviso_usuarios", None)
-    if aviso: (st.success if aviso.get("tipo") == "ok" else st.error)(aviso.get("msg", ""), icon=":material/check_circle:" if aviso.get("tipo") == "ok" else ":material/error:")
+    usuario = st.session_state["user"]; sp = (usuario.get("es_principal") or 0) == 1; st.subheader("Crear usuario", icon=":material/person_add:")
+    _render_flash("_aviso_usr_crear", banner=True)
     with st.container(border=True):
         c1, c2 = st.columns(2); u, p = c1.text_input("Usuario", key="crear_u_usuario"), c1.text_input("Contraseña", type="password", key="crear_u_pass")
         n, r = c2.text_input("Nombres", key="crear_u_nombres"), c2.selectbox("Rol", ["Admin", "Direccion", "Auxiliar"] if sp else ["Direccion", "Auxiliar"], key="crear_u_rol"); idt = None
@@ -2130,11 +2400,13 @@ def _frag_usuarios_crear():
                     else:
                         try:
                             cur.execute("INSERT INTO usuarios(usuario,password,rol,nombres,turno_asignado,es_principal) VALUES(?,?,?,?,?,0)", (un, hashear_password(p), r, n, idt))
-                            auditar(usuario["usuario"], "Creo usuario " + un); _backup_r2(f"tras crear usuario {un}", True); st.session_state["_aviso_usuarios"] = {"tipo": "ok", "msg": "Usuario creado y en respaldo hacia R2."}
+                            _clear_caches(); auditar(usuario["usuario"], "Creo usuario " + un); _backup_r2(f"tras crear usuario {un}", True)
                             for k in ["crear_u_usuario", "crear_u_pass", "crear_u_nombres", "crear_u_rol", "crear_u_turno"]: st.session_state.pop(k, None)
-                            st.rerun()
+                            _frag_ok_rerun(True, "Usuario creado y en respaldo hacia R2.", key="_aviso_usr_crear")
                         except Exception as e: st.error("Ese usuario ya existe." if "unique" in str(e).lower() else f"Error: {e}", icon=":material/error:")
+@st.fragment
 def _frag_usuarios_asignar():
+    _render_flash("_aviso_usr_asig", banner=True)
     usuario = st.session_state["user"]; st.subheader("Asignar secciones a Auxiliares", icon=":material/assignment_ind:"); st.caption("Cada sección solo puede estar asignada a un auxiliar.")
     dfa = leer_df("SELECT id,usuario,nombres,turno_asignado FROM usuarios WHERE rol='Auxiliar' AND activo=1 ORDER BY nombres")
     if dfa.empty: st.info("Sin auxiliares.", icon=":material/info:"); return
@@ -2158,15 +2430,19 @@ def _frag_usuarios_asignar():
                 except Exception as e:
                     if "unique" in str(e).lower(): st.warning("La sección ya estaba asignada.", icon=":material/warning:")
         auditar(usuario["usuario"], f"Asigno {len(sel_s)} secciones a usuario_id={ida}"); _backup_r2("tras asignar secciones", True)
-        st.session_state["_aviso_usuarios"] = {"tipo": "ok", "msg": "Asignaciones guardadas."}; st.rerun()
+        _frag_ok_rerun(True, "Asignaciones guardadas.", key="_aviso_usr_asig")
+@st.fragment
 def _frag_usuarios_mantenimiento():
+    _render_flash("_aviso_usr_mant", banner=True)
     usuario = st.session_state["user"]; st.subheader("Modo mantenimiento", icon=":material/engineering:")
     if modo_mantenimiento():
         st.error("El sistema está en MANTENIMIENTO.", icon=":material/warning:")
-        if confirmar_accion("mant_off", "Desactivar mantenimiento", "¿Desactivar mantenimiento?", icon=":material/power_settings_new:"): desactivar_mantenimiento(usuario); st.session_state["_aviso_usuarios"] = {"tipo": "ok", "msg": "Mantenimiento desactivado."}; st.rerun()
+        if confirmar_accion("mant_off", "Desactivar mantenimiento", "¿Desactivar mantenimiento?", icon=":material/power_settings_new:"):
+            desactivar_mantenimiento(usuario); _frag_ok_rerun(True, "Mantenimiento desactivado.", key="_aviso_usr_mant")
     else:
         st.success("El sistema está operativo.", icon=":material/check_circle:"); msg = st.text_input("Mensaje para mostrar (opcional)", key="mant_msg")
-        if confirmar_accion("mant_on", "Activar mantenimiento", "¿Activar mantenimiento?", icon=":material/engineering:"): activar_mantenimiento(usuario, msg); st.session_state["_aviso_usuarios"] = {"tipo": "ok", "msg": "Mantenimiento activado."}; st.rerun()
+        if confirmar_accion("mant_on", "Activar mantenimiento", "¿Activar mantenimiento?", icon=":material/engineering:"):
+            activar_mantenimiento(usuario, msg); _frag_ok_rerun(True, "Mantenimiento activado.", key="_aviso_usr_mant")
 def vista_usuarios():
     _hud("Gestión de Usuarios y Accesos", "Cuentas del personal, asignación de aulas y modo servicio", icon="admin_panel_settings", badge="SEGURIDAD")
     t1, t2, t3, t4 = st.tabs([":material/group: Usuarios", ":material/person_add: Crear", ":material/assignment_ind: Asignar secciones", ":material/engineering: Mantenimiento"])
@@ -2196,139 +2472,155 @@ def _frag_importar_excel():
             st.toast(f"{ins} importados, {reac} reactivados.", icon=":material/check_circle:")
             if errs: st.warning(f"{len(errs)} errores al insertar", icon=":material/warning:")
             for k in ["_iv", "_ie", "_ir"]: st.session_state.pop(k, None)
-            time.sleep(0.5); st.rerun()
+            _flash(f"{ins} importados, {reac} reactivados.", "success", ":material/check_circle:"); st.rerun()
+@st.fragment
+def _frag_auditoria_logs():
+    df = obtener_auditoria(500); st.caption(f"Últimos **{len(df)}** eventos registrados")
+    if not df.empty: st.dataframe(df, use_container_width=True, hide_index=True)
+    else: st.info("Sin registros de auditoría.", icon=":material/info:")
+@st.fragment
+def _frag_auditoria_periodos(usuario):
+    st.subheader("Crear nuevo periodo", icon=":material/add_box:")
+    with st.form("crear_periodo_form"):
+        c1, c2, c3 = st.columns(3); nom, fi, ff = c1.text_input("Nombre del periodo (ej: 2026)"), c2.date_input("Fecha de inicio", ahora().date()), c3.date_input("Fecha de fin", ahora().date() + timedelta(days=270))
+        if st.form_submit_button("Crear y Activar Periodo", type="primary", icon=":material/check_circle:", use_container_width=True):
+            if not nom.strip(): st.error("Ingresa un nombre para el periodo.", icon=":material/error:")
+            elif (ff - fi).days < 30: st.error("El periodo debe durar mínimo 1 mes.", icon=":material/error:")
+            else:
+                with cursor() as (con, cur):
+                    cur.execute("INSERT INTO periodos(nombre,fecha_inicio,fecha_fin,activo,cerrado) VALUES(?,?,?,1,0)", (nom.strip(), to_date(fi), to_date(ff)))
+                    nid = cur.lastrowid; cur.execute("UPDATE periodos SET activo=0 WHERE id!=?", (nid,))
+                _clear_caches(); auditar(usuario["usuario"], f"Creo periodo {nom}", tb="periodos", rid=nid); _backup_r2("tras crear periodo", True)
+                _flash(f"Periodo '{nom}' creado y activado.", "success", ":material/check_circle:"); st.rerun()
+    st.divider(); st.subheader("Periodos registrados", icon=":material/list:"); df_info = info_periodo_con_alumnos()
+    if df_info.empty: st.info("Aún no hay periodos creados.", icon=":material/info:")
+    else: st.dataframe(df_info, use_container_width=True, hide_index=True)
+    st.divider(); st.subheader("Cargar alumnos al periodo activo", icon=":material/group_add:"); p = obtener_periodo_activo()
+    if p:
+        st.info(f"Periodo activo: **{p['nombre']}** ({p['fecha_inicio']} - {p['fecha_fin']})", icon=":material/event:")
+        if periodo_tiene_alumnos(p["id"]): st.success("El periodo ya tiene alumnos cargados.", icon=":material/check_circle:")
+        else: st.warning("El periodo NO tiene alumnos. Sube el Excel aquí abajo.", icon=":material/warning:")
+        _frag_importar_excel()
+    else: st.warning("Primero debes crear un periodo arriba para poder cargar alumnos.", icon=":material/warning:")
+    st.divider(); st.subheader("Activar otro periodo (solo no cerrados)", icon=":material/swap_horiz:"); df2 = listar_periodos(); df2 = df2[df2["cerrado"] == 0]
+    if not df2.empty:
+        ops = {f"{r['nombre']} ({r['fecha_inicio']} - {r['fecha_fin']})" + (" [ACTIVO]" if r["activo"] else ""): r["id"] for _, r in df2.iterrows()}
+        sel = st.selectbox("Selecciona el periodo a activar", list(ops.keys()), key="act_periodo_sel")
+        if confirmar_accion("activar_periodo", "Activar periodo", "¿Activar este periodo?", icon=":material/check_circle:"): _ok_rerun(*activar_periodo(ops[sel], usuario))
+    else: st.info("No hay otros periodos abiertos para activar.", icon=":material/info:")
+@st.fragment
+def _frag_auditoria_cierre(usuario):
+    st.subheader("Cierre de año escolar", icon=":material/lock_reset:"); st.warning("Al cerrar el periodo se desactivan TODOS los alumnos y se crea uno nuevo.", icon=":material/warning:"); p = obtener_periodo_activo()
+    if not p: st.info("No hay periodo activo.", icon=":material/info:"); return
+    st.info(f"Periodo activo: **{p['nombre']}** ({p['fecha_inicio']} - {p['fecha_fin']})", icon=":material/event:"); df_rep = reporte_cierre_anual(p["id"])
+    if not df_rep.empty: st.dataframe(df_rep, use_container_width=True, hide_index=True)
+    with st.container(border=True):
+        st.markdown("**Paso 1: Descargar reporte anual detallado (Obligatorio)**")
+        if st.button("Generar reporte anual", key="btn_desc_anual", icon=":material/summarize:", use_container_width=True):
+            hojas = reporte_detallado_por_mes(p["id"])
+            if not hojas: st.warning("Sin datos.", icon=":material/info:")
+            else: st.download_button("Descargar Excel anual", df_a_xlsx_multilhoja(hojas), f"reporte_anual_{p['nombre']}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", icon=":material/table_view:", use_container_width=True); st.session_state["_reporte_descargado"] = True; st.toast("Reporte generado.", icon=":material/check_circle:")
+    with st.container(border=True):
+        st.markdown("**Paso 2: Cerrar periodo (creará uno nuevo)**"); desc = st.session_state.get("_reporte_descargado", False)
+        if not desc: st.info("Debes descargar el reporte anual antes.", icon=":material/info:")
+        c1, c2, c3 = st.columns(3); nn, fi, ff = c1.text_input("Nombre nuevo periodo", value=str(ahora().year + 1)), c2.date_input("Inicio nuevo", date(ahora().year + 1, 3, 1)), c3.date_input("Fin nuevo", date(ahora().year + 1, 12, 31))
+        conf = st.text_input("Escribe CERRAR para confirmar")
+        if confirmar_accion("cerrar_año", "Cerrar año escolar", "¿Seguro de cerrar el año escolar?", icon=":material/lock:"):
+            if not desc: st.error("Primero debes descargar el reporte anual.", icon=":material/error:")
+            elif conf.strip() != "CERRAR": st.error("Debes escribir exactamente CERRAR.", icon=":material/error:")
+            else:
+                ok, msg = cerrar_año_escolar(usuario, p["id"], nn, fi.strftime("%Y-%m-%d"), ff.strftime("%Y-%m-%d"))
+                if ok: st.session_state.pop("_reporte_descargado", None); _flash(msg, "success", ":material/check_circle:"); st.rerun()
+                else: st.error(msg, icon=":material/error:")
+    dfc, dfp = listar_cierres_anuales(), listar_periodos_cerrados()
+    if not dfc.empty: st.markdown("**Cierres anteriores:**"); st.dataframe(dfc, use_container_width=True, hide_index=True)
+    if not dfp.empty: st.markdown("**Periodos cerrados:**"); st.dataframe(dfp, use_container_width=True, hide_index=True)
 def vista_auditoria():
     _hud("Auditoría y Periodos", "Trazabilidad del sistema, matrícula anual y cierre de año", icon="policy", badge="AUDITORÍA")
     usuario = st.session_state["user"]
     t1, t2, t3 = st.tabs([":material/history: Registros", ":material/date_range: Periodos", ":material/lock_reset: Cierre de año"])
-    with t1:
-        df = obtener_auditoria(500); st.caption(f"Últimos **{len(df)}** eventos registrados")
-        if not df.empty: st.dataframe(df, use_container_width=True, hide_index=True)
-        else: st.info("Sin registros de auditoría.", icon=":material/info:")
-    with t2:
-        st.subheader("Crear nuevo periodo", icon=":material/add_box:")
-        with st.form("crear_periodo_form"):
-            c1, c2, c3 = st.columns(3); nom, fi, ff = c1.text_input("Nombre del periodo (ej: 2026)"), c2.date_input("Fecha de inicio", ahora().date()), c3.date_input("Fecha de fin", ahora().date() + timedelta(days=270))
-            if st.form_submit_button("Crear y Activar Periodo", type="primary", icon=":material/check_circle:", use_container_width=True):
-                if not nom.strip(): st.error("Ingresa un nombre para el periodo.", icon=":material/error:")
-                elif (ff - fi).days < 30: st.error("El periodo debe durar mínimo 1 mes.", icon=":material/error:")
-                else:
-                    with cursor() as (con, cur):
-                        cur.execute("INSERT INTO periodos(nombre,fecha_inicio,fecha_fin,activo,cerrado) VALUES(?,?,?,1,0)", (nom.strip(), to_date(fi), to_date(ff)))
-                        nid = cur.lastrowid; cur.execute("UPDATE periodos SET activo=0 WHERE id!=?", (nid,))
-                    _clear_caches(); auditar(usuario["usuario"], f"Creo periodo {nom}", tb="periodos", rid=nid); _backup_r2("tras crear periodo", True); st.success(f"Periodo '{nom}' creado y activado.", icon=":material/check_circle:"); time.sleep(0.5); st.rerun()
-        st.divider(); st.subheader("Periodos registrados", icon=":material/list:"); df_info = info_periodo_con_alumnos()
-        if df_info.empty: st.info("Aún no hay periodos creados.", icon=":material/info:")
-        else: st.dataframe(df_info, use_container_width=True, hide_index=True)
-        st.divider(); st.subheader("Cargar alumnos al periodo activo", icon=":material/group_add:"); p = obtener_periodo_activo()
-        if p:
-            st.info(f"Periodo activo: **{p['nombre']}** ({p['fecha_inicio']} - {p['fecha_fin']})", icon=":material/event:")
-            if periodo_tiene_alumnos(p["id"]): st.success("El periodo ya tiene alumnos cargados.", icon=":material/check_circle:")
-            else: st.warning("El periodo NO tiene alumnos. Sube el Excel aquí abajo.", icon=":material/warning:")
-            _frag_importar_excel()
-        else: st.warning("Primero debes crear un periodo arriba para poder cargar alumnos.", icon=":material/warning:")
-        st.divider(); st.subheader("Activar otro periodo (solo no cerrados)", icon=":material/swap_horiz:"); df2 = listar_periodos(); df2 = df2[df2["cerrado"] == 0]
-        if not df2.empty:
-            ops = {f"{r['nombre']} ({r['fecha_inicio']} - {r['fecha_fin']})" + (" [ACTIVO]" if r["activo"] else ""): r["id"] for _, r in df2.iterrows()}
-            sel = st.selectbox("Selecciona el periodo a activar", list(ops.keys()), key="act_periodo_sel")
-            if confirmar_accion("activar_periodo", "Activar periodo", "¿Activar este periodo?", icon=":material/check_circle:"): _ok_rerun(*activar_periodo(ops[sel], usuario))
-        else: st.info("No hay otros periodos abiertos para activar.", icon=":material/info:")
-    with t3:
-        st.subheader("Cierre de año escolar", icon=":material/lock_reset:"); st.warning("Al cerrar el periodo se desactivan TODOS los alumnos y se crea uno nuevo.", icon=":material/warning:"); p = obtener_periodo_activo()
-        if not p: st.info("No hay periodo activo.", icon=":material/info:"); return
-        st.info(f"Periodo activo: **{p['nombre']}** ({p['fecha_inicio']} - {p['fecha_fin']})", icon=":material/event:"); df_rep = reporte_cierre_anual(p["id"])
-        if not df_rep.empty: st.dataframe(df_rep, use_container_width=True, hide_index=True)
-        with st.container(border=True):
-            st.markdown("**Paso 1: Descargar reporte anual detallado (Obligatorio)**")
-            if st.button("Generar reporte anual", key="btn_desc_anual", icon=":material/summarize:", use_container_width=True):
-                hojas = reporte_detallado_por_mes(p["id"])
-                if not hojas: st.warning("Sin datos.", icon=":material/info:")
-                else: st.download_button("Descargar Excel anual", df_a_xlsx_multilhoja(hojas), f"reporte_anual_{p['nombre']}.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", icon=":material/table_view:", use_container_width=True); st.session_state["_reporte_descargado"] = True; st.toast("Reporte generado.", icon=":material/check_circle:")
-        with st.container(border=True):
-            st.markdown("**Paso 2: Cerrar periodo (creará uno nuevo)**"); desc = st.session_state.get("_reporte_descargado", False)
-            if not desc: st.info("Debes descargar el reporte anual antes.", icon=":material/info:")
-            c1, c2, c3 = st.columns(3); nn, fi, ff = c1.text_input("Nombre nuevo periodo", value=str(ahora().year + 1)), c2.date_input("Inicio nuevo", date(ahora().year + 1, 3, 1)), c3.date_input("Fin nuevo", date(ahora().year + 1, 12, 31))
-            conf = st.text_input("Escribe CERRAR para confirmar")
-            if confirmar_accion("cerrar_año", "Cerrar año escolar", "¿Seguro de cerrar el año escolar?", icon=":material/lock:"):
-                if not desc: st.error("Primero debes descargar el reporte anual.", icon=":material/error:")
-                elif conf.strip() != "CERRAR": st.error("Debes escribir exactamente CERRAR.", icon=":material/error:")
-                else:
-                    ok, msg = cerrar_año_escolar(usuario, p["id"], nn, fi.strftime("%Y-%m-%d"), ff.strftime("%Y-%m-%d"))
-                    if ok: st.session_state.pop("_reporte_descargado", None); st.success(msg, icon=":material/check_circle:"); st.rerun()
-                    else: st.error(msg, icon=":material/error:")
-        dfc, dfp = listar_cierres_anuales(), listar_periodos_cerrados()
-        if not dfc.empty: st.markdown("**Cierres anteriores:**"); st.dataframe(dfc, use_container_width=True, hide_index=True)
-        if not dfp.empty: st.markdown("**Periodos cerrados:**"); st.dataframe(dfp, use_container_width=True, hide_index=True)
+    with t1: _frag_auditoria_logs()
+    with t2: _frag_auditoria_periodos(usuario)
+    with t3: _frag_auditoria_cierre(usuario)
+@st.fragment
+def _frag_dias_crear(usuario):
+    _render_flash("_dia_crear_aviso", banner=True)
+    st.caption("Puedes crear varios eventos para el mismo día.")
+    for k in list(st.session_state.keys()):
+        if (k.startswith("dia_sec_") or k.startswith("dia_grado_")) and k not in st.session_state.get("_dia_keys_actuales", set()): del st.session_state[k]
+    if "dia_tipo" not in st.session_state: st.session_state["dia_tipo"] = "Evento"
+    with st.container(border=True):
+        tipo = st.radio("Tipo", ["Evento", "Feriado"], key="dia_tipo", horizontal=True); c1, c2 = st.columns(2)
+        fecha, desc = c1.date_input("Fecha", min_value=ahora().date(), key="dia_fecha"), c1.text_input("Descripción / Nombre del evento", key="dia_desc")
+        if tipo == "Evento":
+            turnos_opts = {t["nombre"]: t["id"] for t in listar_turnos()}; t_lbl = c2.selectbox("Turno", list(turnos_opts.keys()), key="dia_turno")
+            hora = c2.time_input("Hora entrada", value=datetime.strptime("08:00", "%H:%M").time(), key="dia_hora").strftime("%H:%M")
+        else: turnos_opts, t_lbl, hora = {"Ambos": None}, "Ambos", "00:00"; c2.info("Los feriados no tienen horario ni turno.", icon=":material/info:")
+        contar_cc = st.checkbox("Contar como CLASES NORMALES (no como evento)", value=False, key="dia_contar_clases") if tipo == "Evento" else False
+        alcance = st.radio("Aplica a:", ["Todo el colegio", "Solo algunas secciones"], key="dia_alcance", horizontal=True) if tipo == "Evento" else "Todo el colegio"
+        keys_act, sel_secs = set(), []
+        if tipo == "Evento" and alcance == "Solo algunas secciones":
+            with st.expander("Seleccionar grados y secciones", expanded=True, icon=":material/checklist:"):
+                for g in listar_grados():
+                    kg = "dia_grado_" + str(g["id"]); keys_act.add(kg); st.checkbox("Todo " + g["nombre"], key=kg)
+                    secs_g = secciones_por_grado(g["id"]); cols = st.columns(3)
+                    for idx, s in enumerate(secs_g):
+                        ks = f"dia_sec_{g['id']}_{s['id']}"; keys_act.add(ks)
+                        if cols[idx % 3].checkbox(f"{g['nombre']} {s['nombre']}", key=ks): sel_secs.append(s["id"])
+        st.session_state["_dia_keys_actuales"] = keys_act
+        if confirmar_accion("dia_crear", "Crear evento", "¿Crear este día especial?", icon=":material/event_available:"):
+            if not desc.strip(): st.error("Descripción requerida.", icon=":material/error:")
+            elif tipo == "Evento" and alcance == "Solo algunas secciones" and not sel_secs: st.error("Selecciona al menos una sección.", icon=":material/error:")
+            else:
+                idt, per = turnos_opts.get(t_lbl) if tipo == "Evento" else None, obtener_periodo_activo(); pid = per["id"] if per else None
+                with cursor() as (con, cur):
+                    cur.execute("INSERT INTO dias_especiales(fecha,descripcion,turno_id,hora_entrada,tipo,periodo_id,contar_como_clases) VALUES(?,?,?,?,?,?,?)", (to_date(fecha), desc.strip(), idt, to_time(hora if tipo == "Evento" else "00:00"), "evento" if tipo == "Evento" else "feriado", pid, 1 if contar_cc else 0))
+                    idd = cur.lastrowid
+                    for sid in set(sel_secs):
+                        try: cur.execute("INSERT INTO dias_especiales_secciones(dia_especial_id,seccion_id) VALUES(?,?)", (idd, sid))
+                        except Exception as e:
+                            if "unique" not in str(e).lower(): log.warning("dia_sec: %s", e)
+                _clear_caches(); auditar(usuario["usuario"], "Creo dia especial " + desc)
+                for k in list(st.session_state.keys()):
+                    if k.startswith("dia_sec_") or k.startswith("dia_grado_"): del st.session_state[k]
+                st.session_state.pop("_dia_keys_actuales", None); _frag_ok_rerun(True, "Evento creado.", key="_dia_crear_aviso")
+@st.fragment
+def _frag_dias_listar(usuario):
+    _render_flash("_dia_list_aviso", banner=True)
+    df = leer_df("SELECT d.id,d.fecha,d.descripcion,COALESCE(t.nombre,'Ambos') AS turno,d.hora_entrada,d.tipo,d.contar_como_clases,(SELECT GROUP_CONCAT(g.nombre||' '||s.nombre,', ') FROM dias_especiales_secciones ds JOIN secciones s ON ds.seccion_id=s.id JOIN grados g ON s.grado_id=g.id WHERE ds.dia_especial_id=d.id) AS secciones_aplicadas FROM dias_especiales d LEFT JOIN turnos t ON d.turno_id=t.id WHERE d.fecha>=? AND d.activo=1 ORDER BY d.fecha,d.hora_entrada", (to_date(hoy_str()),))
+    if df.empty: st.info("Sin días especiales próximos.", icon=":material/info:")
+    else:
+        df_d = df.copy(); df_d["contar_como_clases"] = df_d["contar_como_clases"].apply(lambda x: "Clases normales" if x else "Evento"); df_d["secciones_aplicadas"] = df_d["secciones_aplicadas"].fillna("Todo el colegio"); st.dataframe(df_d, use_container_width=True, hide_index=True)
+        ops = {f"{r['fecha']} {r['hora_entrada']} - {r['descripcion']}": r["id"] for _, r in df.iterrows()}; sel = st.selectbox("Eliminar", list(ops.keys())); st.warning("Esta acción es irreversible.", icon=":material/warning:")
+        if confirmar_accion("del_dia", "Eliminar día especial", "¿Eliminar este día especial?", icon=":material/delete:"):
+            escribir("DELETE FROM dias_especiales WHERE id=?", (ops[sel],)); _clear_caches(); auditar(usuario["usuario"], f"Elimino dia especial id={ops[sel]}")
+            _frag_ok_rerun(True, "Día especial eliminado.", key="_dia_list_aviso")
 def vista_dias_especiales():
     _hud("Días Especiales y Feriados", "Calendario de eventos institucionales y días no laborables", icon="event", badge="CALENDARIO")
     usuario = st.session_state["user"]; t1, t2 = st.tabs([":material/add_circle: Crear", ":material/event_note: Listar / Eliminar"])
-    with t1:
-        st.caption("Puedes crear varios eventos para el mismo día.")
-        for k in list(st.session_state.keys()):
-            if (k.startswith("dia_sec_") or k.startswith("dia_grado_")) and k not in st.session_state.get("_dia_keys_actuales", set()): del st.session_state[k]
-        if "dia_tipo" not in st.session_state: st.session_state["dia_tipo"] = "Evento"
-        with st.container(border=True):
-            tipo = st.radio("Tipo", ["Evento", "Feriado"], key="dia_tipo", horizontal=True); c1, c2 = st.columns(2)
-            fecha, desc = c1.date_input("Fecha", min_value=ahora().date(), key="dia_fecha"), c1.text_input("Descripción / Nombre del evento", key="dia_desc")
-            if tipo == "Evento":
-                turnos_opts = {t["nombre"]: t["id"] for t in listar_turnos()}; t_lbl = c2.selectbox("Turno", list(turnos_opts.keys()), key="dia_turno")
-                hora = c2.time_input("Hora entrada", value=datetime.strptime("08:00", "%H:%M").time(), key="dia_hora").strftime("%H:%M")
-            else: turnos_opts, t_lbl, hora = {"Ambos": None}, "Ambos", "00:00"; c2.info("Los feriados no tienen horario ni turno.", icon=":material/info:")
-            contar_cc = st.checkbox("Contar como CLASES NORMALES (no como evento)", value=False, key="dia_contar_clases") if tipo == "Evento" else False
-            alcance = st.radio("Aplica a:", ["Todo el colegio", "Solo algunas secciones"], key="dia_alcance", horizontal=True) if tipo == "Evento" else "Todo el colegio"
-            keys_act, sel_secs = set(), []
-            if tipo == "Evento" and alcance == "Solo algunas secciones":
-                with st.expander("Seleccionar grados y secciones", expanded=True, icon=":material/checklist:"):
-                    for g in listar_grados():
-                        kg = "dia_grado_" + str(g["id"]); keys_act.add(kg); st.checkbox("Todo " + g["nombre"], key=kg)
-                        secs_g = secciones_por_grado(g["id"]); cols = st.columns(3)
-                        for idx, s in enumerate(secs_g):
-                            ks = f"dia_sec_{g['id']}_{s['id']}"; keys_act.add(ks)
-                            if cols[idx % 3].checkbox(f"{g['nombre']} {s['nombre']}", key=ks): sel_secs.append(s["id"])
-            st.session_state["_dia_keys_actuales"] = keys_act
-            if confirmar_accion("dia_crear", "Crear evento", "¿Crear este día especial?", icon=":material/event_available:"):
-                if not desc.strip(): st.error("Descripción requerida.", icon=":material/error:")
-                elif tipo == "Evento" and alcance == "Solo algunas secciones" and not sel_secs: st.error("Selecciona al menos una sección.", icon=":material/error:")
-                else:
-                    idt, per = turnos_opts.get(t_lbl) if tipo == "Evento" else None, obtener_periodo_activo(); pid = per["id"] if per else None
-                    with cursor() as (con, cur):
-                        cur.execute("INSERT INTO dias_especiales(fecha,descripcion,turno_id,hora_entrada,tipo,periodo_id,contar_como_clases) VALUES(?,?,?,?,?,?,?)", (to_date(fecha), desc.strip(), idt, to_time(hora if tipo == "Evento" else "00:00"), "evento" if tipo == "Evento" else "feriado", pid, 1 if contar_cc else 0))
-                        idd = cur.lastrowid
-                        for sid in set(sel_secs):
-                            try: cur.execute("INSERT INTO dias_especiales_secciones(dia_especial_id,seccion_id) VALUES(?,?)", (idd, sid))
-                            except Exception as e:
-                                if "unique" not in str(e).lower(): log.warning("dia_sec: %s", e)
-                    _clear_caches(); auditar(usuario["usuario"], "Creo dia especial " + desc)
-                    for k in list(st.session_state.keys()):
-                        if k.startswith("dia_sec_") or k.startswith("dia_grado_"): del st.session_state[k]
-                    st.session_state.pop("_dia_keys_actuales", None); st.toast("Evento creado.", icon=":material/check_circle:"); st.rerun()
-    with t2:
-        df = leer_df("SELECT d.id,d.fecha,d.descripcion,COALESCE(t.nombre,'Ambos') AS turno,d.hora_entrada,d.tipo,d.contar_como_clases,(SELECT GROUP_CONCAT(g.nombre||' '||s.nombre,', ') FROM dias_especiales_secciones ds JOIN secciones s ON ds.seccion_id=s.id JOIN grados g ON s.grado_id=g.id WHERE ds.dia_especial_id=d.id) AS secciones_aplicadas FROM dias_especiales d LEFT JOIN turnos t ON d.turno_id=t.id WHERE d.fecha>=? AND d.activo=1 ORDER BY d.fecha,d.hora_entrada", (to_date(hoy_str()),))
-        if df.empty: st.info("Sin días especiales próximos.", icon=":material/info:")
-        else:
-            df_d = df.copy(); df_d["contar_como_clases"] = df_d["contar_como_clases"].apply(lambda x: "Clases normales" if x else "Evento"); df_d["secciones_aplicadas"] = df_d["secciones_aplicadas"].fillna("Todo el colegio"); st.dataframe(df_d, use_container_width=True, hide_index=True)
-            ops = {f"{r['fecha']} {r['hora_entrada']} - {r['descripcion']}": r["id"] for _, r in df.iterrows()}; sel = st.selectbox("Eliminar", list(ops.keys())); st.warning("Esta acción es irreversible.", icon=":material/warning:")
-            if confirmar_accion("del_dia", "Eliminar día especial", "¿Eliminar este día especial?", icon=":material/delete:"):
-                escribir("DELETE FROM dias_especiales WHERE id=?", (ops[sel],)); _clear_caches(); auditar(usuario["usuario"], f"Elimino dia especial id={ops[sel]}"); st.toast("Día especial eliminado.", icon=":material/check_circle:"); st.rerun()
+    with t1: _frag_dias_crear(usuario)
+    with t2: _frag_dias_listar(usuario)
 def _frag_justificacion_previa(usuario):
     st.subheader("Justificación previa", icon=":material/fact_check:"); t1, t2 = st.tabs([":material/history: Historial global", ":material/add_circle: Registrar"])
     with t1: _render_historial_global_jp(usuario)
     with t2: _render_registrar_jp(usuario)
-def _selec_al_modulo(clave, on_click_key, key_boton):
+def _selec_al_modulo(clave, on_click_key, key_boton, rerun_scope="app"):
     al_id = st.session_state.get(on_click_key)
     if not al_id:
-        idsec = _selector_grado_seccion(clave, "Elige el grado")
-        return _selector_alumno_accion(clave, idsec, texto_boton="Seleccionar", key_boton=key_boton, on_click_key=on_click_key) if idsec else None
+        idsec = _selector_grado_seccion(clave, "Elige el grado", rerun_scope=rerun_scope)
+        return _selector_alumno_accion(clave, idsec, texto_boton="Seleccionar", key_boton=key_boton, on_click_key=on_click_key, rerun_scope=rerun_scope) if idsec else None
     al = _get_al(al_id)
-    if not al: st.session_state.pop(on_click_key, None); _reset_selector(clave); st.rerun(); return None
+    if not al: st.session_state.pop(on_click_key, None); _reset_selector(clave); _do_rerun(rerun_scope); return None
     return al
+@st.fragment
 def _render_registrar_jp(usuario):
-    al = _selec_al_modulo("jp_sel", "jp_al_sel_id", "jp_sel_btn")
+    _render_flash("_jp_aviso", banner=True)
+    al = _selec_al_modulo("jp_sel", "jp_al_sel_id", "jp_sel_btn", rerun_scope="fragment")
     if not al: return
     if (bloq := alumno_bloqueado(al["id"])): st.error("Este alumno está BLOQUEADO: " + (bloq.get("motivo") or ""), icon=":material/block:")
     st.success(f"**{_nombre_completo(al)}** · DNI {al['dni']} · {al['grado']} {al['seccion']} · Turno {al['turno']}", icon=":material/person:")
     if al.get("nombre_apoderado"): st.caption("Apoderado: " + al["nombre_apoderado"] + (" - Tel: " + al["telefono_apoderado"] if al.get("telefono_apoderado") else ""))
-    if st.button("Buscar otro alumno", key="jp_volver_buscar", icon=":material/arrow_back:"): st.session_state.pop("jp_al_sel_id", None); _reset_selector("jp_sel"); st.rerun()
+    if st.button("Buscar otro alumno", key="jp_volver_buscar", icon=":material/arrow_back:"): st.session_state.pop("jp_al_sel_id", None); _reset_selector("jp_sel"); st.rerun(scope="fragment")
     df_prev = _safe_df(lambda: leer_df('SELECT id,fecha_objetivo AS "Fecha objetivo",motivo AS Motivo,CASE WHEN aplicada=1 THEN \'Aplicada\' WHEN aplicada=-1 THEN \'Anulada\' ELSE \'Pendiente\' END AS Estado,COALESCE(creado_por,\'\') AS "Creado por" FROM justificaciones_previas WHERE alumno_id=? ORDER BY fecha_objetivo DESC', (al["id"],)))
     if not df_prev.empty: st.markdown("**Justificaciones previas de este alumno**"); st.dataframe(df_prev, use_container_width=True, hide_index=True)
     else: st.info("Sin justificaciones previas para este alumno.", icon=":material/info:")
@@ -2337,7 +2629,8 @@ def _render_registrar_jp(usuario):
         c1, c2 = st.columns(2); f_obj, mot = c1.date_input("Fecha objetivo", value=hoy, min_value=hoy, max_value=hoy + timedelta(days=2), key="jp_fecha"), c2.text_area("Motivo (obligatorio)", key="jp_motivo", placeholder="Ej: Cita médica")
         if st.form_submit_button("Registrar justificación", type="primary", icon=":material/save:", use_container_width=True):
             if not mot.strip(): st.error("El motivo es obligatorio.", icon=":material/error:")
-            else: _ok_rerun(*crear_justificacion_previa(al["id"], f_obj.strftime("%Y-%m-%d"), FALTA, mot.strip(), usuario))
+            else: _frag_ok_rerun(*crear_justificacion_previa(al["id"], f_obj.strftime("%Y-%m-%d"), FALTA, mot.strip(), usuario), key="_jp_aviso")
+@st.fragment
 def _render_historial_global_jp(usuario):
     st.markdown("**Justificaciones previas vigentes (Hoy / Mañana / Pasado)**"); hoy_s, pas_s = hoy_str(), (ahora().date() + timedelta(days=2)).strftime("%Y-%m-%d")
     df_vig = _safe_df(lambda: leer_df("SELECT jp.fecha_objetivo AS Fecha,a.dni AS DNI,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS Alumno,g.nombre AS Grado,s.nombre AS Seccion,t.nombre AS Turno,jp.motivo AS Motivo,CASE WHEN jp.aplicada=1 THEN 'Aplicada' WHEN jp.aplicada=-1 THEN 'Anulada' ELSE 'Pendiente' END AS Estado FROM justificaciones_previas jp JOIN alumnos a ON jp.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE jp.fecha_objetivo BETWEEN ? AND ? ORDER BY jp.fecha_objetivo,a.apellido_paterno", (to_date(hoy_s), to_date(pas_s))))
@@ -2359,12 +2652,14 @@ def _frag_permisos(usuario):
     st.subheader("Permisos de inasistencia", icon=":material/event_available:"); st.caption(f"Permisos para días FUTUROS (desde mañana, máximo {MAX_DIAS_PERMISO} días)."); t1, t2 = st.tabs([":material/history: Historial global", ":material/add_circle: Registrar"])
     with t1: _render_historial_global_perm(usuario)
     with t2: _render_registrar_perm(usuario)
+@st.fragment
 def _render_registrar_perm(usuario):
-    al = _selec_al_modulo("perm_sel", "perm_al_sel_id", "perm_sel_btn")
+    _render_flash("_perm_aviso", banner=True)
+    al = _selec_al_modulo("perm_sel", "perm_al_sel_id", "perm_sel_btn", rerun_scope="fragment")
     if not al: return
     if (bloq := alumno_bloqueado(al["id"])): st.error("Este alumno está BLOQUEADO: " + (bloq.get("motivo") or ""), icon=":material/block:")
     st.success(f"**{_nombre_completo(al)}** · DNI {al['dni']} · {al['grado']} {al['seccion']}", icon=":material/person:")
-    if st.button("Buscar otro alumno", key="perm_volver_buscar", icon=":material/arrow_back:"): st.session_state.pop("perm_al_sel_id", None); _reset_selector("perm_sel"); st.rerun()
+    if st.button("Buscar otro alumno", key="perm_volver_buscar", icon=":material/arrow_back:"): st.session_state.pop("perm_al_sel_id", None); _reset_selector("perm_sel"); st.rerun(scope="fragment")
     df_perm = _safe_df(lambda: leer_df('SELECT id,fecha_inicio AS Inicio,fecha_fin AS Fin,COALESCE(motivo,\'\') AS Motivo,CASE WHEN activo=1 THEN \'Activo\' ELSE \'Inactivo\' END AS Estado,COALESCE(creado_por,\'\') AS "Creado por" FROM permisos WHERE alumno_id=? ORDER BY fecha_inicio DESC', (al["id"],)))
     if not df_perm.empty: st.markdown("**Permisos de este alumno**"); st.dataframe(df_perm, use_container_width=True, hide_index=True)
     else: st.info("Sin permisos para este alumno.", icon=":material/info:")
@@ -2376,7 +2671,8 @@ def _render_registrar_perm(usuario):
             if not mot.strip(): st.error("El motivo es obligatorio.", icon=":material/error:")
             elif ff < fi: st.error("La fecha fin no puede ser anterior a la fecha inicio.", icon=":material/error:")
             elif (ff - fi).days + 1 > MAX_DIAS_PERMISO: st.error(f"Máximo {MAX_DIAS_PERMISO} días.", icon=":material/error:")
-            else: _ok_rerun(*crear_permiso(al["id"], fi.strftime("%Y-%m-%d"), ff.strftime("%Y-%m-%d"), mot.strip(), usuario))
+            else: _frag_ok_rerun(*crear_permiso(al["id"], fi.strftime("%Y-%m-%d"), ff.strftime("%Y-%m-%d"), mot.strip(), usuario), key="_perm_aviso")
+@st.fragment
 def _render_historial_global_perm(usuario):
     st.markdown("**Permisos vigentes HOY**"); hs = to_date(hoy_str())
     df_hoy = _safe_df(lambda: leer_df("SELECT p.fecha_inicio AS Inicio,p.fecha_fin AS Fin,a.dni AS DNI,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS Alumno,g.nombre AS Grado,s.nombre AS Seccion,t.nombre AS Turno,COALESCE(p.motivo,'') AS Motivo FROM permisos p JOIN alumnos a ON p.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE p.activo=1 AND p.fecha_inicio<=? AND p.fecha_fin>=? ORDER BY a.apellido_paterno", (hs, hs)))
@@ -2416,7 +2712,7 @@ def vista_backup():
         st.markdown("**Forzar Respaldo a R2**"); st.caption("Sube la BD actual a Cloudflare R2.")
         if st.button("Subir Base de Datos a R2 AHORA", type="primary", use_container_width=True, icon=":material/cloud_upload:"):
             with st.spinner("Subiendo..."):
-                try: subir_bd(DB_PATH); open(archivo_log, "a").write(f"[{ahora().strftime('%Y-%m-%d %H:%M')}] EXITOSO: Backup MANUAL a R2 (por {usuario['usuario']})\n"); st.success("Base de datos subida a R2.", icon=":material/check_circle:"); time.sleep(0.5); st.rerun()
+                try: subir_bd(DB_PATH); open(archivo_log, "a").write(f"[{ahora().strftime('%Y-%m-%d %H:%M')}] EXITOSO: Backup MANUAL a R2 (por {usuario['usuario']})\n"); _flash("Base de datos subida a R2.", "success", ":material/check_circle:"); st.rerun()
                 except Exception as e: open(archivo_log, "a").write(f"[{ahora().strftime('%Y-%m-%d %H:%M')}] ERROR: Fallo en backup MANUAL: {e}\n"); st.error(f"Error al subir: {e}", icon=":material/error:")
     with c2.container(border=True):
         st.markdown("**Descargar Copia Local (.db)**"); st.caption("Resguardo directo en tu equipo.")
@@ -2435,7 +2731,7 @@ def vista_backup():
                 if confirmar_accion("restaurar_bd", "Restaurar Backup", "¿Restaurar esta copia? La app se reiniciará.", icon=":material/restore:"):
                     with st.spinner("Descargando y restaurando..."):
                         from sync import descargar_bd_especifica
-                        if descargar_bd_especifica(ops[sel], DB_PATH): _clear_caches(); st.success("Base de datos restaurada. Reiniciando...", icon=":material/check_circle:"); time.sleep(1.5); st.rerun()
+                        if descargar_bd_especifica(ops[sel], DB_PATH): _clear_caches(); _flash("Base de datos restaurada correctamente.", "success", ":material/check_circle:"); st.rerun()
                         else: st.error("Error al restaurar. Revisa los logs.", icon=":material/error:")
     with st.container(border=True):
         st.subheader("Limpiar Backups Antiguos en R2", icon=":material/delete_sweep:")
@@ -2445,7 +2741,7 @@ def vista_backup():
                 from sync import limpiar_backups_antiguos_r2; bor = limpiar_backups_antiguos_r2(m_r2)
                 if bor == -1: st.error("Error al limpiar backups.", icon=":material/error:")
                 elif bor == 0: st.info("No hay backups tan antiguos para borrar.", icon=":material/info:")
-                else: st.success(f"Limpieza exitosa: {bor} backups eliminados.", icon=":material/check_circle:"); time.sleep(0.5); st.rerun()
+                else: _flash(f"Limpieza exitosa: {bor} backups eliminados.", "success", ":material/check_circle:"); st.rerun()
 def filtros_grado_seccion_nombre(clave, placeholder="Buscar"):
     c1, c2, c3 = st.columns([2, 2, 3]); g = c1.selectbox("Grado", [{"id": None, "nombre": "Todos"}] + listar_grados(), format_func=lambda x: x["nombre"], key=clave + "_g")
     secs = ([{"id": None, "nombre": "Todas"}] + secciones_por_grado(g["id"])) if (g and g["id"]) else [{"id": None, "nombre": "Todas"}]
@@ -2498,72 +2794,79 @@ def vista_mi_cuenta():
                 elif nue != conf: st.error("No coinciden.", icon=":material/error:")
                 else: nh = hashear_password(nue); escribir("UPDATE usuarios SET password=? WHERE id=?", (nh, usuario["id"])); st.session_state["user"]["password"] = nh; auditar(usuario["usuario"], "Cambio su contraseña"); st.success("Contraseña actualizada.", icon=":material/check_circle:")
     if st.button("Cerrar sesión", icon=":material/logout:"): cerrar_sesion(); st.rerun()
+@st.fragment
+def _frag_inc_alertas(usuario):
+    _render_flash("_toe_alerta_aviso", banner=True)
+    df_sv = _safe_df(lambda: leer_df("SELECT s.id,a.dni,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,g.nombre AS grado,se.nombre AS seccion,s.tipo,s.fecha_inicio,COALESCE(s.fecha_fin,'-') AS fecha_fin,s.motivo,s.alumno_id FROM suspensiones s JOIN alumnos a ON s.alumno_id=a.id JOIN secciones se ON a.seccion_id=se.id JOIN grados g ON se.grado_id=g.id WHERE s.activo=1 ORDER BY s.id DESC"))
+    df_24 = _safe_df(lambda: leer_df("SELECT i.id,i.fecha,i.hora,i.plazo_24h_limite,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,g.nombre AS grado,s.nombre AS seccion,i.gravedad,i.codigo_ds,i.tipificacion,i.registrado_por FROM incidencias i JOIN alumnos a ON i.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id WHERE i.gravedad IN ('Grave','Muy Grave') AND i.notificado_direccion=0 AND i.estado!='Anulada' ORDER BY i.id DESC"))
+    df_com = _safe_df(lambda: leer_df("SELECT i.id,i.fecha,i.fecha_limite_comite,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,i.codigo_ds,i.tipificacion,i.descripcion_objetiva FROM incidencias i JOIN alumnos a ON i.alumno_id=a.id WHERE i.duda_comite=1 AND i.comite_resuelto=0 AND i.estado!='Anulada' ORDER BY i.id DESC"))
+    df_rec = _safe_df(lambda: leer_df("SELECT r.id,r.fecha_solicitud,r.fecha_limite_resolucion,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,r.solicitante,r.fundamento,r.estado FROM reconsideraciones r JOIN alumnos a ON r.alumno_id=a.id ORDER BY r.id DESC"))
+    _kpis([("Medidas Activas", len(df_sv)), ("Alertas 24h Dirección", len(df_24)), ("Pendientes Comité", len(df_com)), ("Reconsideraciones", len(df_rec))])
+    st.subheader("Suspensiones y Medidas Activas", icon=":material/gavel:")
+    if df_sv.empty: st.success("No hay suspensiones ni medidas sancionadoras vigentes.", icon=":material/check_circle:")
+    else:
+        st.dataframe(df_sv.drop(columns=["alumno_id"]), use_container_width=True, hide_index=True)
+        if usuario["rol"] in ("Admin", "Direccion"):
+            c1, c2 = st.columns([2, 2])
+            ops_s = {f"#{r['id']} - {r['alumno']} ({r['tipo']})": int(r["id"]) for _, r in df_sv.iterrows()}
+            s_sel = c1.selectbox("Seleccionar medida para levantar", list(ops_s.keys()), key="toe_lev_sel")
+            m_lev = c2.text_input("Motivo de levantamiento", key="toe_lev_mot")
+            if st.button("Levantar medida seleccionada", key="toe_lev_btn", icon=":material/lock_open:", use_container_width=True): _frag_ok_rerun(*levantar_suspension(ops_s[s_sel], usuario, m_lev), key="_toe_alerta_aviso")
+    st.divider(); st.subheader("Faltas Graves/Muy Graves pendientes de atención en Dirección (Plazo 24h - Num. 8.2)", icon=":material/schedule:")
+    if df_24.empty: st.info("Sin reportes pendientes de atención en Dirección.", icon=":material/info:")
+    else:
+        st.dataframe(df_24, use_container_width=True, hide_index=True)
+        if usuario["rol"] in ("Admin", "Direccion"):
+            ops_24 = {f"#{r['id']} - {r['alumno']} ({r['gravedad']})": int(r["id"]) for _, r in df_24.iterrows()}
+            c1, c2 = st.columns([3, 1]); s24 = c1.selectbox("Marcar como atendido por Dirección", list(ops_24.keys()), key="toe_24_sel")
+            if c2.button("Marcar atendido", key="toe_24_btn", type="primary", icon=":material/verified:", use_container_width=True):
+                escribir("UPDATE incidencias SET notificado_direccion=1,notificado_direccion_en=?,estado='Con Medida' WHERE id=?", (timestamp_str(), ops_24[s24]))
+                _frag_ok_rerun(True, "Reporte atendido.", key="_toe_alerta_aviso")
+    st.divider(); st.subheader("Casos en Evaluación por Comité de Bienestar (Plazo 3 días hábiles - Num. 7.2)", icon=":material/groups:")
+    if df_com.empty: st.info("No hay casos pendientes de dirimir por el Comité.", icon=":material/info:")
+    else:
+        st.dataframe(df_com, use_container_width=True, hide_index=True)
+        if usuario["rol"] in ("Admin", "Direccion"):
+            ops_c = {f"#{r['id']} - {r['alumno']}": int(r["id"]) for _, r in df_com.iterrows()}
+            sc = st.selectbox("Caso a dirimir", list(ops_c.keys()), key="toe_com_sel")
+            gf_c = st.radio("Calificación final del Comité", ["Leve", "Grave", "Muy Grave"], horizontal=True, key="toe_com_gf")
+            md_c = st.text_input("Medida determinada", key="toe_com_md")
+            if st.button("Dirimir caso", key="toe_com_btn", type="primary", icon=":material/gavel:"):
+                row_c = _cur_one("SELECT codigo_ds,tipificacion FROM incidencias WHERE id=?", (ops_c[sc],))
+                ok, msg, avisos = resolver_duda_comite(ops_c[sc], gf_c, row_c["codigo_ds"], row_c["tipificacion"], md_c, usuario)
+                _frag_ok_rerun(ok, msg, key="_toe_alerta_aviso")
+    st.divider(); st.subheader("Reconsideraciones de Separación Definitiva (Plazo 5 días hábiles - Num. 9.2)", icon=":material/balance:")
+    if df_rec.empty: st.info("Sin solicitudes de reconsideración.", icon=":material/info:")
+    else: st.dataframe(df_rec, use_container_width=True, hide_index=True)
+@st.fragment
+def _frag_inc_registrar(usuario):
+    busq = st.text_input("Buscar alumno por nombre o DNI", key="toe_reg_busq", placeholder="Ej: 74105299 o Perez")
+    if busq:
+        df_b = buscar_alumnos(busq, limite=10)
+        if df_b.empty: st.warning("No se encontraron alumnos.", icon=":material/search_off:")
+        else:
+            ops_a = {f"{r['nombre_completo']} — {r['grado']} {r['seccion']} (DNI {r['dni']})": int(r["id"]) for _, r in df_b.iterrows()}
+            sel_a = st.selectbox("Selecciona estudiante", list(ops_a.keys()), key="toe_reg_sel"); al_sel = _get_al(ops_a[sel_a])
+            if al_sel: _render_form_incidencia(al_sel, usuario, kp="toe_vista", rerun_scope="fragment")
+@st.fragment
+def _frag_inc_historial():
+    fg = st.selectbox("Filtrar por gravedad", ["Todas", "Leve", "Grave", "Muy Grave"], key="toe_hist_fg")
+    w_fg, p_fg = ("" if fg == "Todas" else "WHERE i.gravedad=?"), (() if fg == "Todas" else (fg,))
+    df_h = _safe_df(lambda: leer_df(f"SELECT i.id,i.fecha,i.hora,a.dni,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,g.nombre AS grado,s.nombre AS seccion,i.gravedad,i.codigo_ds,i.tipificacion,i.medida_detalle,i.estado,i.registrado_por FROM incidencias i JOIN alumnos a ON i.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id {w_fg} ORDER BY i.id DESC LIMIT 200", p_fg))
+    if df_h.empty: st.info("Sin incidencias registradas.", icon=":material/info:")
+    else:
+        st.dataframe(df_h, use_container_width=True, hide_index=True); c_e1, c_e2 = st.columns(2)
+        c_e1.download_button("Exportar Historial Excel", _df_a_xlsx_cached(df_h, "Incidencias_TOE"), f"incidencias_toe_{hoy_str()}.xlsx", icon=":material/table_view:", use_container_width=True)
+        ops_pdf = {f"#{r['id']} - {r['alumno']} ({r['fecha']} - {r['gravedad']})": int(r["id"]) for _, r in df_h.head(50).iterrows()}
+        sel_pdf = c_e2.selectbox("Seleccionar incidencia para Acta PDF", list(ops_pdf.keys()), key="toe_hist_pdf_sel"); pdf_a = generar_acta_incidencia_pdf(ops_pdf[sel_pdf])
+        if pdf_a: st.download_button("Descargar Acta Formal PDF (Num. 8.2)", pdf_a, f"acta_incidencia_{ops_pdf[sel_pdf]}.pdf", "application/pdf", type="primary", icon=":material/picture_as_pdf:", use_container_width=True)
 def vista_incidencias():
     _hud("Centro de Gestión TOE", "Disciplina escolar y medidas correctivas · D.S. N° 021-2026-MINEDU", icon="gavel", badge="D.S. 021-2026")
     usuario = st.session_state["user"]; _expirar_suspensiones_vencidas()
     t1, t2, t3, t4 = st.tabs([":material/notifications_active: Alertas y Medidas", ":material/add_alert: Registrar Incidencia", ":material/history_edu: Historial y Actas", ":material/menu_book: Normativa D.S. 021-2026"])
-    with t1:
-        df_sv = _safe_df(lambda: leer_df("SELECT s.id,a.dni,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,g.nombre AS grado,se.nombre AS seccion,s.tipo,s.fecha_inicio,COALESCE(s.fecha_fin,'-') AS fecha_fin,s.motivo,s.alumno_id FROM suspensiones s JOIN alumnos a ON s.alumno_id=a.id JOIN secciones se ON a.seccion_id=se.id JOIN grados g ON se.grado_id=g.id WHERE s.activo=1 ORDER BY s.id DESC"))
-        df_24 = _safe_df(lambda: leer_df("SELECT i.id,i.fecha,i.hora,i.plazo_24h_limite,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,g.nombre AS grado,s.nombre AS seccion,i.gravedad,i.codigo_ds,i.tipificacion,i.registrado_por FROM incidencias i JOIN alumnos a ON i.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id WHERE i.gravedad IN ('Grave','Muy Grave') AND i.notificado_direccion=0 AND i.estado!='Anulada' ORDER BY i.id DESC"))
-        df_com = _safe_df(lambda: leer_df("SELECT i.id,i.fecha,i.fecha_limite_comite,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,i.codigo_ds,i.tipificacion,i.descripcion_objetiva FROM incidencias i JOIN alumnos a ON i.alumno_id=a.id WHERE i.duda_comite=1 AND i.comite_resuelto=0 AND i.estado!='Anulada' ORDER BY i.id DESC"))
-        df_rec = _safe_df(lambda: leer_df("SELECT r.id,r.fecha_solicitud,r.fecha_limite_resolucion,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,r.solicitante,r.fundamento,r.estado FROM reconsideraciones r JOIN alumnos a ON r.alumno_id=a.id ORDER BY r.id DESC"))
-        _kpis([("Medidas Activas", len(df_sv)), ("Alertas 24h Dirección", len(df_24)), ("Pendientes Comité", len(df_com)), ("Reconsideraciones", len(df_rec))])
-        st.subheader("Suspensiones y Medidas Activas", icon=":material/gavel:")
-        if df_sv.empty: st.success("No hay suspensiones ni medidas sancionadoras vigentes.", icon=":material/check_circle:")
-        else:
-            st.dataframe(df_sv.drop(columns=["alumno_id"]), use_container_width=True, hide_index=True)
-            if usuario["rol"] in ("Admin", "Direccion"):
-                c1, c2 = st.columns([2, 2])
-                ops_s = {f"#{r['id']} - {r['alumno']} ({r['tipo']})": int(r["id"]) for _, r in df_sv.iterrows()}
-                s_sel = c1.selectbox("Seleccionar medida para levantar", list(ops_s.keys()), key="toe_lev_sel")
-                m_lev = c2.text_input("Motivo de levantamiento", key="toe_lev_mot")
-                if st.button("Levantar medida seleccionada", key="toe_lev_btn", icon=":material/lock_open:", use_container_width=True): _ok_rerun(*levantar_suspension(ops_s[s_sel], usuario, m_lev))
-        st.divider(); st.subheader("Faltas Graves/Muy Graves pendientes de atención en Dirección (Plazo 24h - Num. 8.2)", icon=":material/schedule:")
-        if df_24.empty: st.info("Sin reportes pendientes de atención en Dirección.", icon=":material/info:")
-        else:
-            st.dataframe(df_24, use_container_width=True, hide_index=True)
-            if usuario["rol"] in ("Admin", "Direccion"):
-                ops_24 = {f"#{r['id']} - {r['alumno']} ({r['gravedad']})": int(r["id"]) for _, r in df_24.iterrows()}
-                c1, c2 = st.columns([3, 1]); s24 = c1.selectbox("Marcar como atendido por Dirección", list(ops_24.keys()), key="toe_24_sel")
-                if c2.button("Marcar atendido", key="toe_24_btn", type="primary", icon=":material/verified:", use_container_width=True):
-                    escribir("UPDATE incidencias SET notificado_direccion=1,notificado_direccion_en=?,estado='Con Medida' WHERE id=?", (timestamp_str(), ops_24[s24])); st.toast("Reporte atendido.", icon=":material/check_circle:"); st.rerun()
-        st.divider(); st.subheader("Casos en Evaluación por Comité de Bienestar (Plazo 3 días hábiles - Num. 7.2)", icon=":material/groups:")
-        if df_com.empty: st.info("No hay casos pendientes de dirimir por el Comité.", icon=":material/info:")
-        else:
-            st.dataframe(df_com, use_container_width=True, hide_index=True)
-            if usuario["rol"] in ("Admin", "Direccion"):
-                ops_c = {f"#{r['id']} - {r['alumno']}": int(r["id"]) for _, r in df_com.iterrows()}
-                sc = st.selectbox("Caso a dirimir", list(ops_c.keys()), key="toe_com_sel")
-                gf_c = st.radio("Calificación final del Comité", ["Leve", "Grave", "Muy Grave"], horizontal=True, key="toe_com_gf")
-                md_c = st.text_input("Medida determinada", key="toe_com_md")
-                if st.button("Dirimir caso", key="toe_com_btn", type="primary", icon=":material/gavel:"):
-                    row_c = _cur_one("SELECT codigo_ds,tipificacion FROM incidencias WHERE id=?", (ops_c[sc],))
-                    ok, msg, avisos = resolver_duda_comite(ops_c[sc], gf_c, row_c["codigo_ds"], row_c["tipificacion"], md_c, usuario)
-                    if ok: st.toast(msg, icon=":material/check_circle:"); st.rerun()
-                    else: st.error(msg, icon=":material/error:")
-        st.divider(); st.subheader("Reconsideraciones de Separación Definitiva (Plazo 5 días hábiles - Num. 9.2)", icon=":material/balance:")
-        if df_rec.empty: st.info("Sin solicitudes de reconsideración.", icon=":material/info:")
-        else: st.dataframe(df_rec, use_container_width=True, hide_index=True)
-    with t2:
-        busq = st.text_input("Buscar alumno por nombre o DNI", key="toe_reg_busq", placeholder="Ej: 74105299 o Perez")
-        if busq:
-            df_b = buscar_alumnos(busq, limite=10)
-            if df_b.empty: st.warning("No se encontraron alumnos.", icon=":material/search_off:")
-            else:
-                ops_a = {f"{r['nombre_completo']} — {r['grado']} {r['seccion']} (DNI {r['dni']})": int(r["id"]) for _, r in df_b.iterrows()}
-                sel_a = st.selectbox("Selecciona estudiante", list(ops_a.keys()), key="toe_reg_sel"); al_sel = _get_al(ops_a[sel_a])
-                if al_sel: _render_form_incidencia(al_sel, usuario, kp="toe_vista")
-    with t3:
-        fg = st.selectbox("Filtrar por gravedad", ["Todas", "Leve", "Grave", "Muy Grave"], key="toe_hist_fg")
-        w_fg, p_fg = ("" if fg == "Todas" else "WHERE i.gravedad=?"), (() if fg == "Todas" else (fg,))
-        df_h = _safe_df(lambda: leer_df(f"SELECT i.id,i.fecha,i.hora,a.dni,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,g.nombre AS grado,s.nombre AS seccion,i.gravedad,i.codigo_ds,i.tipificacion,i.medida_detalle,i.estado,i.registrado_por FROM incidencias i JOIN alumnos a ON i.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id {w_fg} ORDER BY i.id DESC LIMIT 200", p_fg))
-        if df_h.empty: st.info("Sin incidencias registradas.", icon=":material/info:")
-        else:
-            st.dataframe(df_h, use_container_width=True, hide_index=True); c_e1, c_e2 = st.columns(2)
-            c_e1.download_button("Exportar Historial Excel", df_a_xlsx(df_h, "Incidencias_TOE"), f"incidencias_toe_{hoy_str()}.xlsx", icon=":material/table_view:", use_container_width=True)
-            ops_pdf = {f"#{r['id']} - {r['alumno']} ({r['fecha']} - {r['gravedad']})": int(r["id"]) for _, r in df_h.head(50).iterrows()}
-            sel_pdf = c_e2.selectbox("Seleccionar incidencia para Acta PDF", list(ops_pdf.keys()), key="toe_hist_pdf_sel"); pdf_a = generar_acta_incidencia_pdf(ops_pdf[sel_pdf])
-            if pdf_a: st.download_button("Descargar Acta Formal PDF (Num. 8.2)", pdf_a, f"acta_incidencia_{ops_pdf[sel_pdf]}.pdf", "application/pdf", type="primary", icon=":material/picture_as_pdf:", use_container_width=True)
+    with t1: _frag_inc_alertas(usuario)
+    with t2: _frag_inc_registrar(usuario)
+    with t3: _frag_inc_historial()
     with t4:
         st.subheader("Reglas automáticas según D.S. N° 021-2026-MINEDU", icon=":material/gavel:")
         for reg, ic in [("3 faltas leves -> Escala automáticamente a Falta Grave por reincidencia (Num. 7.3.1.b) + Suspensión temporal de 3 días hábiles (Num. 8.3.2.a).", ":material/trending_up:"), ("1 falta grave -> Suspensión temporal automática de 3 días hábiles (Num. 8.3.2.a) + Alerta a Dirección (plazo 24h - Num. 8.2) + Citación formal al apoderado (Num. 9.1.b).", ":material/report:"), ("3 faltas graves -> Escala automáticamente a Falta Muy Grave por reiteración.", ":material/priority_high:"), ("2 suspensiones en el año -> Activa automáticamente Matrícula Condicional (Num. 8.3.2.b).", ":material/assignment_late:"), ("3 suspensiones en el año o falta muy grave -> Habilita Separación Definitiva por Dirección con comunicación a familia/UGEL (Num. 8.3.2.c) y Reconsideración (3 días presentar / 5 días resolver - Num. 9.2).", ":material/policy:")]: st.info(reg, icon=ic)
@@ -2591,7 +2894,7 @@ def _enrutar(op, usuario):
     if not v: st.warning("Vista no disponible.", icon=":material/warning:"); return
     if op not in obtener_opciones_por_rol(usuario): st.error("Sin permisos.", icon=":material/lock:"); auditar(usuario["usuario"], "Intento acceso no autorizado a " + op); return
     if op != "Reportes": st.session_state.pop("_rep_iniciado", None)
-    if op != "Puerta": st.session_state["_qr_mount_id"] = st.session_state.get("_qr_mount_id", 0) + 1; st.session_state["puerta_qr_mount"] = st.session_state.get("puerta_qr_mount", 0) + 1
+    if op != "Puerta": st.session_state.pop("_qr_sonido_pendiente", None); st.session_state.pop("_ultimo_modo", None)
     op_ant = st.session_state.get("_menu_anterior")
     if op_ant and op_ant != op:
         for k in ("perfil_alumno_id", "_perfil_ultimo_id", "carn_ver_seccion", "carn_grado_sel", "carn_sel_alumnos", "incidencia_ver_id", "_toe_scan_al_id", "_toe_cam_ultimo_res"): st.session_state.pop(k, None)
@@ -2602,22 +2905,35 @@ def _control_faltas():
     st.session_state["_ultimo_control_faltas"] = t
     try: procesar_faltas_parciales()
     except Exception as e: log.warning(f"No se pudieron procesar faltas al cierre: {e}")
+_R2_CHECK_LOCK = threading.Lock()
+_R2_LAST_CHECK = 0.0
 def _verificar_backup_por_tiempo():
-    try:
-        from sync import _get_r2_client
-        s3 = _get_r2_client()
-        try: mtime_r2 = s3.head_object(Bucket="asisyarina", Key="asistencia.db")["LastModified"].timestamp()
-        except Exception: mtime_r2 = 0
-        if time.time() - mtime_r2 > (4 * 3600):
-            threading.Thread(target=lambda: _backup_r2("automático 4h"), daemon=True).start()
-    except Exception as e: log.warning(f"Error verificando backup automático: {e}")
-def aplicar_estilos():
-    css_p = Path(__file__).resolve().parent / "styles.css"
-    if css_p.exists():
+    global _R2_LAST_CHECK
+    ahora_ts = time.time()
+    if ahora_ts - _R2_LAST_CHECK < 1800: return
+    with _R2_CHECK_LOCK:
+        if time.time() - _R2_LAST_CHECK < 1800: return
+        _R2_LAST_CHECK = time.time()
+    def _worker():
         try:
-            with open(css_p, "r", encoding="utf-8") as f: st.markdown(f"<style>{f.read()}</style>", unsafe_allow_html=True)
-        except Exception as e: log.error(f"No se pudo cargar styles.css: {e}")
-    else: log.warning("styles.css no encontrado, usando estilos por defecto")
+            from sync import _get_r2_client
+            s3 = _get_r2_client()
+            try: mtime_r2 = s3.head_object(Bucket="asisyarina", Key="asistencia.db")["LastModified"].timestamp()
+            except Exception: mtime_r2 = 0
+            if time.time() - mtime_r2 > (4 * 3600): _backup_r2("automático 4h")
+        except Exception as e: log.warning(f"Error verificando backup automático: {e}")
+    threading.Thread(target=_worker, daemon=True).start()
+@st.cache_data(ttl=300)
+def _leer_css_estilos():
+    css_p = Path(__file__).resolve().parent / "styles.css"
+    if not css_p.exists(): return None
+    with open(css_p, "r", encoding="utf-8") as f: return f.read()
+def aplicar_estilos():
+    try:
+        css = _leer_css_estilos()
+        if css: st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
+        else: log.warning("styles.css no encontrado, usando estilos por defecto")
+    except Exception as e: log.error(f"No se pudo cargar styles.css: {e}")
 def main():
     st.set_page_config(page_title="Toeceyarina - I.E. Yarinacocha", page_icon="escudo.png", layout="wide", initial_sidebar_state="expanded")
     try:
@@ -2637,11 +2953,13 @@ def main():
         if st.session_state["user"].get("debe_cambiar_password"): vista_cambio_password_obligatorio(); return
         if modo_mantenimiento() and st.session_state["user"]["rol"] != "Admin": vista_mantenimiento(); return
         if sistema_bloqueado():
+            _render_flash("_flash_aviso", banner=True)
             st.warning("El sistema no está configurado. No hay periodo activo con alumnos cargados.", icon=":material/warning:")
             if st.session_state["user"]["rol"] == "Admin": st.info("Ve a Auditoría -> Periodos para crear un periodo y subir el Excel de alumnos.", icon=":material/info:"); st.session_state["menu"] = "Auditoria"; _enrutar("Auditoria", st.session_state["user"])
             else: st.info("Contacta al Administrador.", icon=":material/info:")
             return
         op = menu_lateral()
+        _render_flash("_flash_aviso", banner=False)
         if op: _enrutar(op, st.session_state["user"])
     except Exception as e: st.error(f"Error inesperado: {e}", icon=":material/error:"); log.exception("Error en main")
 if __name__ == "__main__": main()
