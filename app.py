@@ -23,7 +23,7 @@ PUNTUAL, TARDANZA, FALTA, PERMISO, REF_ASISTIO = "Puntual", "Tardanza", "Falta",
 ACC_PERDONADO, ACC_DERIVADO = "PERDONADO", "DERIVADO_DIRECCION"
 VENT_CLASES, VENT_REF, TIPO_ASIST_EVENTO = "clases", "reforzamiento", "evento"
 MAX_DIAS_PERMISO, HORAS_CIERRE_EVENTO, LIMITE_NUEVO, LIMITE_REINCIDENTE = 7, 2, 3, 1
-COOKIE_NAME, SESSION_IDLE_SEC, SESSION_MAX_SEC, IP_RL_MAX, IP_RL_WIN = "ty_sid", 1800, 43200, 12, 300
+COOKIE_NAME, SESSION_IDLE_SEC, SESSION_MAX_SEC, IP_RL_MAX, IP_RL_WIN = "ty_sid", 28800, 604800, 12, 300
 @st.cache_resource
 def _srv_state():
     sk_p, sec = Path(tempfile.gettempdir()) / f".ty_sk_{hashlib.sha256(str(Path(DB_PATH).resolve()).encode()).hexdigest()[:12]}", None
@@ -79,7 +79,7 @@ def _kpis(items):
         with col.container(border=True): st.metric(lbl, val)
 @st.cache_data(ttl=120)
 def _get_sec(idsec):
-    r = _cur_one("SELECT s.id,s.nombre AS seccion,g.nombre AS grado,t.nombre AS turno FROM secciones s JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE s.id=?", (idsec,))
+    r = _cur_one("SELECT s.id,s.turno_id,s.nombre AS seccion,g.nombre AS grado,t.nombre AS turno FROM secciones s JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE s.id=?", (idsec,))
     return dict(r) if r else None
 def _get_al(idal):
     r = _cur_one("SELECT a.id,a.dni,a.nombres,a.apellido_paterno,a.apellido_materno,a.seccion_id,a.nombre_apoderado,a.telefono_apoderado,g.nombre AS grado,s.nombre AS seccion,t.nombre AS turno FROM alumnos a JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE a.id=?", (idal,))
@@ -147,7 +147,22 @@ def _ua_hash():
     except Exception: return "none"
 def _session_secret():
     s = os.environ.get("SESSION_SECRET", "").strip()
-    return s.encode("utf-8") if len(s) >= 16 else _MEM_SECRET
+    if len(s) < 16:
+        try: s = str(st.secrets.get("SESSION_SECRET", "")).strip()
+        except Exception: pass
+    if len(s) >= 16: return s.encode("utf-8")
+    if (ds := _S.get("db_sec")): return ds
+    try:
+        r = _cur_one("SELECT valor FROM config WHERE clave=?", ("session_secret",))
+        v = (r["valor"] if r else "") or ""
+        if len(v) < 32:
+            escribir("INSERT OR IGNORE INTO config(clave,valor) VALUES(?,?)", ("session_secret", secrets.token_hex(32)))
+            r = _cur_one("SELECT valor FROM config WHERE clave=?", ("session_secret",))
+            v = (r["valor"] if r else "") or ""
+        if len(v) >= 32:
+            _S["db_sec"] = v.encode("utf-8"); return _S["db_sec"]
+    except Exception: pass
+    return _MEM_SECRET
 def _sign_sid(sid): return f"{sid}.{hmac.new(_session_secret(), sid.encode('utf-8'), 'sha256').hexdigest()[:32]}"
 def _verify_signed_cookie(val):
     if not val or "." not in str(val): return None
@@ -1832,11 +1847,13 @@ def _pm_procesar_resultado(ok, tipo, msg, extra):
     txt = msg + (" | " + " / ".join(al_toe) if al_toe else "")
     st.session_state["_pm_aviso"] = {"msg": txt, "tipo": tp, "icon": ic}
     return True
+_PM_BTN_CSS = """<style>[class*="st-key-pm_ok_"] button,[class*="st-key-pm_ok_"] button:disabled{background:#16A34A!important;border-color:#15803D!important;color:#FFF!important;opacity:1!important;cursor:default!important;font-weight:700!important}[class*="st-key-pm_td_"] button,[class*="st-key-pm_td_"] button:disabled{background:#FACC15!important;border-color:#EAB308!important;color:#111827!important;opacity:1!important;cursor:default!important;font-weight:700!important}[class*="st-key-pm_rf_"] button,[class*="st-key-pm_rf_"] button:disabled{background:#2563EB!important;border-color:#1D4ED8!important;color:#FFF!important;opacity:1!important;cursor:default!important;font-weight:700!important}[class*="st-key-pm_bk_"] button,[class*="st-key-pm_bk_"] button:disabled{background:#DC2626!important;border-color:#B91C1C!important;color:#FFF!important;opacity:1!important;font-weight:700!important}[class*="st-key-pm_ot_"] button,[class*="st-key-pm_ot_"] button:disabled{background:#475569!important;border-color:#334155!important;color:#FFF!important;opacity:1!important;cursor:default!important;font-weight:700!important}</style>"""
 def _puerta_manual_alumnos(idsec, usuario, rerun_scope="fragment"):
     sec = _get_sec(idsec)
     if not sec: st.warning("Sección no encontrada.", icon=":material/warning:"); return
     if st.button("Regresar a secciones", key="pm_volver_s", icon=":material/arrow_back:"):
         st.session_state.pop("pm_sel_idsec", None); st.session_state.pop("_pm_aviso", None); st.session_state.pop("_pm_psico_pendiente", None); _do_rerun(rerun_scope)
+    st.markdown(_PM_BTN_CSS, unsafe_allow_html=True)
     st.subheader(f"{sec['grado']} {sec['seccion']} — Turno {sec['turno']}", icon=":material/groups:")
     _render_flash("_pm_aviso", banner=True)
     if (pend := st.session_state.get("_pm_psico_pendiente")):
@@ -1851,36 +1868,57 @@ def _puerta_manual_alumnos(idsec, usuario, rerun_scope="fragment"):
     df = alumnos_de_seccion(idsec)
     if df.empty: st.info("Sin alumnos activos.", icon=":material/info:"); return
     fd, fd_s = hoy_date(), hoy_str()
-    asis_map, bloq_set, susp_map, perm_set = {}, set(), {}, set()
+    asis_map, asis_tipos, bloq_set, susp_map, perm_set = {}, {}, set(), {}, set()
     with cursor() as (con, cur):
         for r in cur.execute("SELECT ast.alumno_id,ast.tipo,ast.estado,ast.hora FROM asistencias ast JOIN alumnos a ON ast.alumno_id=a.id WHERE a.seccion_id=? AND a.activo=1 AND ast.fecha=?", (idsec, fd)).fetchall():
-            aid = r["alumno_id"]; prev = asis_map.get(aid)
-            if not prev or r["tipo"] in ("clases", "evento"): asis_map[aid] = (r["tipo"], r["estado"], fmt_time(r["hora"]))
+            aid, hr_f = r["alumno_id"], fmt_time(r["hora"])
+            asis_tipos.setdefault(aid, {})[r["tipo"]] = (r["estado"], hr_f)
+            prev = asis_map.get(aid)
+            if not prev or r["tipo"] in ("clases", "evento"): asis_map[aid] = (r["tipo"], r["estado"], hr_f)
         for r in cur.execute("SELECT b.alumno_id FROM bloqueos b JOIN alumnos a ON b.alumno_id=a.id WHERE a.seccion_id=? AND a.activo=1 AND b.activo=1", (idsec,)).fetchall(): bloq_set.add(r["alumno_id"])
         for r in cur.execute("SELECT s.alumno_id,s.tipo FROM suspensiones s JOIN alumnos a ON s.alumno_id=a.id WHERE a.seccion_id=? AND a.activo=1 AND s.activo=1 AND (s.tipo!='Suspension Temporal' OR s.fecha_fin IS NULL OR s.fecha_fin>=?)", (idsec, fd_s)).fetchall(): susp_map[r["alumno_id"]] = r["tipo"]
         for r in cur.execute("SELECT p.alumno_id FROM permisos p JOIN alumnos a ON p.alumno_id=a.id WHERE a.seccion_id=? AND a.activo=1 AND p.activo=1 AND p.fecha_inicio<=? AND p.fecha_fin>=?", (idsec, fd, fd)).fetchall(): perm_set.add(r["alumno_id"])
+    v_act = ventana_activa_para_alumno(sec["turno_id"], fd_s, idsec) if sec.get("turno_id") else None
+    tipo_act = ((VENT_CLASES if v_act.get("contar_como_clases") else TIPO_ASIST_EVENTO) if (v_act.get("es_evento") and v_act["tipo"] == VENT_CLASES) else v_act["tipo"]) if v_act else None
     marcados = sum(1 for _, a_row in df.iterrows() if a_row["id"] in asis_map)
     st.caption(f"**{len(df)} alumnos** · Marcados hoy: **{marcados}/{len(df)}** · Haz clic en Marcar al ingresar.")
     for _, al in df.iterrows():
-        aid = al["id"]; c1, c2, c3 = st.columns([4, 2, 1.3])
+        aid = al["id"]; c1, c2, c3 = st.columns([4, 1.8, 1.8])
         c1.markdown(f"<div style='padding:8px 0;font-size:15px;'>{_esc(al['nombre_completo'])}</div>", unsafe_allow_html=True)
-        if aid in asis_map:
-            tp_a, est_a, hr_a = asis_map[aid]
+        t_map = asis_tipos.get(aid, {})
+        if tipo_act and tipo_act in t_map: reg_act = (tipo_act, *t_map[tipo_act])
+        elif tipo_act and sec.get("turno") == "Tarde" and tipo_act != VENT_REF and ("clases" in t_map or "evento" in t_map):
+            tk = "clases" if "clases" in t_map else "evento"; reg_act = (tk, *t_map[tk])
+        else: reg_act = asis_map.get(aid) if not tipo_act else None
+        if aid in susp_map: st_txt = f":red[{susp_map[aid]}]"
+        elif aid in bloq_set: st_txt = ":red[Bloqueado]"
+        elif reg_act:
+            _, est_a, hr_a = reg_act
             if est_a == PUNTUAL: st_txt = f":green[Puntual {hr_a}]"
             elif est_a == TARDANZA: st_txt = f":orange[Tardanza {hr_a}]"
             elif est_a == PERMISO: st_txt = ":blue[Permiso]"
-            elif est_a == REF_ASISTIO: st_txt = f":blue[Reforzamiento {hr_a}]"
+            elif est_a == REF_ASISTIO: st_txt = f":blue[Reforz. {hr_a}]"
             else: st_txt = f"{est_a} {hr_a}"
-        elif aid in susp_map: st_txt = f":red[{susp_map[aid]}]"
-        elif aid in bloq_set: st_txt = ":red[Bloqueado]"
         elif aid in perm_set: st_txt = ":blue[Con permiso]"
+        elif aid in asis_map:
+            _, est_p, hr_p = asis_map[aid]; st_txt = f":blue[{est_p} {hr_p}]"
         else: st_txt = ":gray[Sin marcar]"
         c2.markdown(f"<div style='padding:8px 0;font-size:13px;'>{_esc(st_txt)}</div>", unsafe_allow_html=True)
-        btn_tp = "primary" if aid not in asis_map else "secondary"
-        if c3.button("Marcar", key=f"pm_marcar_{aid}", use_container_width=True, type=btn_tp, icon=":material/how_to_reg:"):
+        b_lbl, b_key, b_ic, b_dis, b_tp = "Marcar", f"pm_go_{aid}", ":material/how_to_reg:", False, "primary"
+        if aid in susp_map or aid in bloq_set:
+            b_lbl, b_key, b_ic, b_tp = ("Suspendido" if aid in susp_map else "Bloqueado"), f"pm_bk_{aid}", ":material/block:", "secondary"
+        elif reg_act:
+            _, est_a, hr_a = reg_act; b_dis, b_tp = True, "secondary"
+            if est_a == PUNTUAL: b_lbl, b_key, b_ic = f"Puntual {hr_a}", f"pm_ok_{aid}", ":material/check_circle:"
+            elif est_a == TARDANZA: b_lbl, b_key, b_ic = f"Tardanza {hr_a}", f"pm_td_{aid}", ":material/schedule:"
+            elif est_a == PERMISO: b_lbl, b_key, b_ic = "Permiso", f"pm_rf_{aid}", ":material/event_available:"
+            elif est_a == REF_ASISTIO: b_lbl, b_key, b_ic = f"Reforz. {hr_a}", f"pm_rf_{aid}", ":material/check_circle:"
+            else: b_lbl, b_key, b_ic = est_a, f"pm_ot_{aid}", ":material/info:"
+        if c3.button(b_lbl, key=b_key, use_container_width=True, type=b_tp, icon=b_ic, disabled=b_dis):
             ok, tipo, msg, extra = registrar_entrada(al["dni"], usuario, origen="manual")
             if tipo == "PREGUNTA_PSICO":
                 st.session_state["_pm_psico_pendiente"] = {"dni": al["dni"], "nombre": al["nombre_completo"]}
+                st.session_state["_pm_aviso"] = {"msg": f"{al['nombre_completo']}: confirma arriba si viene de psicología.", "tipo": "warning", "icon": ":material/psychology:"}
             else:
                 _pm_procesar_resultado(ok, tipo, msg, extra)
             _do_rerun(rerun_scope)
