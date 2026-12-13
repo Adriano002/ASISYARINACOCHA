@@ -1,5 +1,5 @@
 # app.py - Toeceyarina: Sistema de Asistencia y Disciplina Escolar I.E. Yarinacocha (D.S. 021-2026-MINEDU)
-import hashlib, hmac, json, logging, os, re, secrets, threading, time
+import hashlib, hmac, ipaddress, json, logging, os, re, secrets, tempfile, threading, time
 from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from html import escape as _html_esc
@@ -24,7 +24,19 @@ ACC_PERDONADO, ACC_DERIVADO = "PERDONADO", "DERIVADO_DIRECCION"
 VENT_CLASES, VENT_REF, TIPO_ASIST_EVENTO = "clases", "reforzamiento", "evento"
 MAX_DIAS_PERMISO, HORAS_CIERRE_EVENTO, LIMITE_NUEVO, LIMITE_REINCIDENTE = 7, 2, 3, 1
 COOKIE_NAME, SESSION_IDLE_SEC, SESSION_MAX_SEC, IP_RL_MAX, IP_RL_WIN = "ty_sid", 1800, 43200, 12, 300
-_MEM_SECRET, _RL_LOCK, _IP_RL, _BK_RL = secrets.token_bytes(32), threading.Lock(), {}, {}
+@st.cache_resource
+def _srv_state():
+    sk_p, sec = Path(tempfile.gettempdir()) / f".ty_sk_{hashlib.sha256(str(Path(DB_PATH).resolve()).encode()).hexdigest()[:12]}", None
+    try:
+        if sk_p.exists() and len(raw := sk_p.read_bytes()) >= 32: sec = raw[:32]
+        else:
+            sec = secrets.token_bytes(32); sk_p.write_bytes(sec)
+            try: os.chmod(sk_p, 0o600)
+            except Exception: pass
+    except Exception: sec = secrets.token_bytes(32)
+    return {"sec": sec, "rl_lock": threading.Lock(), "ip_rl": {}, "bk_rl": {}, "exp_lock": threading.Lock(), "exp_last": 0.0, "r2_lock": threading.Lock(), "r2_last": 0.0}
+_S = _srv_state()
+_MEM_SECRET, _RL_LOCK, _IP_RL, _BK_RL = _S["sec"], _S["rl_lock"], _S["ip_rl"], _S["bk_rl"]
 def _esc(v): return _html_esc("" if v is None else str(v), quote=True)
 def _esc_br(v): return _esc(v).replace("\n", "<br/>")
 def _clr_susp():
@@ -127,9 +139,8 @@ def verificar_password(password, hash_guardado):
     return secrets.compare_digest(hashlib.sha256(password.encode()).hexdigest(), hash_guardado)
 def _ip():
     try:
-        raw = str(st.context.headers.get("X-Forwarded-For") or st.context.headers.get("Remote-Addr") or "local").split(",")[0].strip()
-        tok = re.sub(r"[^0-9a-fA-F:.]", "", raw)[:45]
-        return tok or "local"
+        raw = str(st.context.headers.get("X-Forwarded-For") or st.context.headers.get("Remote-Addr") or "").split(",")[0].strip().split()[0]
+        return str(ipaddress.ip_address(raw.split("%")[0]))
     except Exception: return "local"
 def _ua_hash():
     try: return hashlib.sha256(str(st.context.headers.get("User-Agent") or "").encode("utf-8", "ignore")).hexdigest()[:24]
@@ -150,11 +161,11 @@ def _cookie_raw():
     except Exception: ck = None
     mem = st.session_state.get("_sid_cookie")
     if ck and mem and ck == mem: st.session_state.pop("_sid_cookie", None)
-    return ck or mem
+    return mem or ck
 def _emitir_cookie_js(op, val="", max_age=SESSION_MAX_SEC):
     nm_j, val_j = json.dumps(COOKIE_NAME), json.dumps(val if op == "set" else "")
     ma = int(max_age) if op == "set" else 0
-    st.components.v1.html(f"<script>(function(){{try{{var p=window.parent||window,d=p.document||document,sec=(p.location&&p.location.protocol==='https:')?'; Secure':'';d.cookie={nm_j}+'='+encodeURIComponent({val_j})+'; Path=/; Max-Age={ma}; SameSite=Lax'+sec;}}catch(e){{}}}})();</script>", height=0)
+    st.components.v1.html(f"<script>(function(){{try{{var p=window.parent||window,d=p.document||document,isH=p.location&&p.location.protocol==='https:',xif=false;try{{xif=(p.top!==p.self)&&(p.top.location.origin!==p.location.origin);}}catch(ex){{xif=true;}}var ss=(isH&&xif)?'; SameSite=None; Secure':('; SameSite=Lax'+(isH?'; Secure':''));d.cookie={nm_j}+'='+encodeURIComponent({val_j})+'; Path=/; Max-Age={ma}'+(({ma}<=0)?'; Expires=Thu, 01 Jan 1970 00:00:00 GMT':'')+ss;}}catch(e){{}}}})();</script>", height=0)
 def _safe_user(u):
     d = {k: v for k, v in dict(u).items() if k != "password"}
     d["bloqueado_hasta"] = fmt_ts(d.get("bloqueado_hasta")); return d
@@ -215,7 +226,9 @@ def cerrar_sesion():
     st.session_state["_cookie_sync"] = ("del", "", 0)
 def _bloqueado(u):
     if not u.get("bloqueado_hasta"): return False
-    try: bh = datetime.strptime(u["bloqueado_hasta"], "%Y-%m-%d %H:%M:%S") if isinstance(u["bloqueado_hasta"], str) else u["bloqueado_hasta"]; return ahora() < bh
+    try:
+        bh = datetime.strptime(str(u["bloqueado_hasta"])[:19], "%Y-%m-%d %H:%M:%S") if isinstance(u["bloqueado_hasta"], str) else u["bloqueado_hasta"]
+        return ahora().replace(tzinfo=None) < bh.replace(tzinfo=None)
     except (ValueError, TypeError): return False
 def autenticar(nombre_usuario, password):
     ip_cl = _ip()
@@ -228,8 +241,8 @@ def autenticar(nombre_usuario, password):
             return None, "Credenciales incorrectas."
         u = dict(f); u["bloqueado_hasta"] = fmt_ts(u.get("bloqueado_hasta"))
         if _bloqueado(u):
-            lim = datetime.strptime(u["bloqueado_hasta"], "%Y-%m-%d %H:%M:%S")
-            return None, f"Cuenta bloqueada temporalmente. Intenta en {int((lim - ahora().replace(tzinfo=None)).total_seconds() / 60) + 1} min."
+            lim = datetime.strptime(str(u["bloqueado_hasta"])[:19], "%Y-%m-%d %H:%M:%S")
+            return None, f"Cuenta bloqueada temporalmente. Intenta en {max(1, int((lim - ahora().replace(tzinfo=None)).total_seconds() / 60) + 1)} min."
         if not verificar_password(password, u["password"]):
             _rl_hit(_IP_RL, ip_cl)
             it = (u.get("intentos_fallidos") or 0) + 1
@@ -587,59 +600,18 @@ def reactivar_justificacion_previa(id_just, usuario, motivo_nuevo=""):
         cur.execute("UPDATE justificaciones_previas SET aplicada=0,motivo=? WHERE id=?", (motivo_nuevo.strip() if motivo_nuevo and motivo_nuevo.strip() else just["motivo"], id_just))
     auditar(usuario["usuario"], f"Reactivo justificacion previa id={id_just} de {just['alumno']}", tb="justificaciones_previas", rid=id_just); return True, f"Justificacion de {just['alumno']} reactivada (pendiente)."
 FALTAS_DS_021 = {
-    "Leve": [
-        ("6.7/6.10", "Presentación personal, higiene o uso incorrecto del uniforme escolar"),
-        ("6.7-CAB", "Cabello desordenado, sin recorte reglamentario, pintado o falta de afeitado (varones)"),
-        ("6.7-ACC", "Uso de maquillaje, aretes, piercings, anillos, cadenas, pulseras o falda sobre la rodilla (IIEE pública)"),
-        ("7.3.1.d-L", "Tardanza injustificada dentro del límite bimestral (hasta 3 tardanzas)"),
-        ("7.2.a", "Incumplimiento leve de normas de convivencia del Reglamento Interno sin daño a integridad ni bienes"),
-    ],
-    "Grave": [
-        ("7.3.1.a", "Daño a la propiedad escolar (deteriorar, ensuciar o uso indebido sin vandalismo grave)"),
-        ("7.3.1.b", "Reincidencia en faltas leves (3 o más faltas leves registradas e informadas en el año escolar)"),
-        ("7.3.1.c", "Uso indebido de teléfonos móviles, smartwatch, tablets, audífonos o lentes con cámara sin autorización"),
-        ("7.3.1.d", "Tardanza reiterada sin causa justificada (más de 3 tardanzas injustificadas en el mismo bimestre)"),
-        ("7.3.1.e", "Agresión física leve sin lesión ni atención médica, o agresión psicológica entre estudiantes"),
-        ("7.3.1.f", "Posesión o consumo de sustancias prohibidas (drogas, alcohol, tabaco, vape o medicamentos sin receta)"),
-        ("7.3.1.g", "Presentación de justificativos simples adulterados (firma o contenido falso no oficial)"),
-        ("7.3.1.h", "Conductas que vulneran la intimidad, dignidad o integridad (amenaza, humillación o divulgación)"),
-        ("7.3.1.i", "Condicionamiento o incitación a conductas peligrosas, humillantes, retos o apuestas"),
-        ("7.3.1.j", "Atentar directa o indirectamente contra la imagen institucional de la IIEE o sus miembros"),
-    ],
-    "Muy Grave": [
-        ("7.3.2.a", "Actos de odio o apología a la violencia (racista, xenófobo, homófobo o discriminatorio)"),
-        ("7.3.2.b", "Actos de discriminación por condición, discapacidad, origen, lengua, cultura, religión o nivel socioeconómico"),
-        ("7.3.2.c", "Actos de connotación sexual, acoso o violencia sexual (física, verbal, gestual o virtual)"),
-        ("7.3.2.d", "Acoso escolar con afectación a la integridad (bullying, ciberbullying, exclusión o inducción a autolesión)"),
-        ("7.3.2.e", "Alteración violenta del orden o la paz educativa (boicot, toma de instalaciones, interrupción masiva)"),
-        ("7.3.2.f", "Daño intencional, sabotaje o destrucción grave de infraestructura, laboratorios o ciberseguridad"),
-        ("7.3.2.g", "Extorsión, coacción o cobro ilegal de cupos, ritos de iniciación o amenazas"),
-        ("7.3.2.h", "Falsa denuncia, difamación u obstrucción de la labor docente con pruebas falsas"),
-        ("7.3.2.i", "Falsificación o alteración de documentos oficiales o públicos (certificados o constancias)"),
-        ("7.3.2.j", "Difusión no autorizada de información privada o datos personales sensibles (Ley 29733)"),
-        ("7.3.2.k", "Fraude en evaluaciones mediante medios físicos o tecnológicos (sustracción, hackeo o suplantación)"),
-        ("7.3.2.l", "Organización o captación para actividades delictivas, pandillaje o juegos de apuestas"),
-        ("7.3.2.m", "Promoción, facilitación o comercialización de sustancias prohibidas dentro o fuera de la IIEE"),
-        ("7.3.2.n", "Portar, exhibir, almacenar o usar armas de fuego, armas blancas, réplicas u objetos punzocortantes"),
-        ("7.3.2.o", "Suplantación de identidad en redes sociales o plataformas con fines de hostigamiento o fraude"),
-        ("7.3.2.p", "Tenencia, fabricación o uso de artefactos incendiarios, químicos o explosivos"),
-        ("7.3.2.q", "Vulneración a la intimidad mediante TIC (grabar o fotografiar en baños/vestuarios y difundirlo)"),
-        ("7.3.2.r", "Hurto o robo de bienes patrimoniales de la IIEE o de miembros de la comunidad educativa"),
-    ],
+    "Leve": [("6.7/6.10", "Presentación personal, higiene o uso incorrecto del uniforme escolar"), ("6.7-CAB", "Cabello desordenado, sin recorte reglamentario, pintado o falta de afeitado (varones)"), ("6.7-ACC", "Uso de maquillaje, aretes, piercings, anillos, cadenas, pulseras o falda sobre la rodilla (IIEE pública)"), ("7.3.1.d-L", "Tardanza injustificada dentro del límite bimestral (hasta 3 tardanzas)"), ("7.2.a", "Incumplimiento leve de normas de convivencia del Reglamento Interno sin daño a integridad ni bienes")],
+    "Grave": [("7.3.1.a", "Daño a la propiedad escolar (deteriorar, ensuciar o uso indebido sin vandalismo grave)"), ("7.3.1.b", "Reincidencia en faltas leves (3 o más faltas leves registradas e informadas en el año escolar)"), ("7.3.1.c", "Uso indebido de teléfonos móviles, smartwatch, tablets, audífonos o lentes con cámara sin autorización"), ("7.3.1.d", "Tardanza reiterada sin causa justificada (más de 3 tardanzas injustificadas en el mismo bimestre)"), ("7.3.1.e", "Agresión física leve sin lesión ni atención médica, o agresión psicológica entre estudiantes"), ("7.3.1.f", "Posesión o consumo de sustancias prohibidas (drogas, alcohol, tabaco, vape o medicamentos sin receta)"), ("7.3.1.g", "Presentación de justificativos simples adulterados (firma o contenido falso no oficial)"), ("7.3.1.h", "Conductas que vulneran la intimidad, dignidad o integridad (amenaza, humillación o divulgación)"), ("7.3.1.i", "Condicionamiento o incitación a conductas peligrosas, humillantes, retos o apuestas"), ("7.3.1.j", "Atentar directa o indirectamente contra la imagen institucional de la IIEE o sus miembros")],
+    "Muy Grave": [("7.3.2.a", "Actos de odio o apología a la violencia (racista, xenófobo, homófobo o discriminatorio)"), ("7.3.2.b", "Actos de discriminación por condición, discapacidad, origen, lengua, cultura, religión o nivel socioeconómico"), ("7.3.2.c", "Actos de connotación sexual, acoso o violencia sexual (física, verbal, gestual o virtual)"), ("7.3.2.d", "Acoso escolar con afectación a la integridad (bullying, ciberbullying, exclusión o inducción a autolesión)"), ("7.3.2.e", "Alteración violenta del orden o la paz educativa (boicot, toma de instalaciones, interrupción masiva)"), ("7.3.2.f", "Daño intencional, sabotaje o destrucción grave de infraestructura, laboratorios o ciberseguridad"), ("7.3.2.g", "Extorsión, coacción o cobro ilegal de cupos, ritos de iniciación o amenazas"), ("7.3.2.h", "Falsa denuncia, difamación u obstrucción de la labor docente con pruebas falsas"), ("7.3.2.i", "Falsificación o alteración de documentos oficiales o públicos (certificados o constancias)"), ("7.3.2.j", "Difusión no autorizada de información privada o datos personales sensibles (Ley 29733)"), ("7.3.2.k", "Fraude en evaluaciones mediante medios físicos o tecnológicos (sustracción, hackeo o suplantación)"), ("7.3.2.l", "Organización o captación para actividades delictivas, pandillaje o juegos de apuestas"), ("7.3.2.m", "Promoción, facilitación o comercialización de sustancias prohibidas dentro o fuera de la IIEE"), ("7.3.2.n", "Portar, exhibir, almacenar o usar armas de fuego, armas blancas, réplicas u objetos punzocortantes"), ("7.3.2.o", "Suplantación de identidad en redes sociales o plataformas con fines de hostigamiento o fraude"), ("7.3.2.p", "Tenencia, fabricación o uso de artefactos incendiarios, químicos o explosivos"), ("7.3.2.q", "Vulneración a la intimidad mediante TIC (grabar o fotografiar en baños/vestuarios y difundirlo)"), ("7.3.2.r", "Hurto o robo de bienes patrimoniales de la IIEE o de miembros de la comunidad educativa")],
 }
-MEDIDAS_CORRECTIVAS_DS = [
-    "Amonestación verbal (Num. 8.3.1.a)",
-    "Disposición de reparación del daño causado (Num. 8.3.1.b)",
-    "Restricción temporal de recreación o extracurriculares bajo supervisión (Num. 8.3.1.c)",
-    "Separación temporal del aula con permanencia en la IIEE y tareas pedagógicas (Num. 8.3.1.d)",
-]
+MEDIDAS_CORRECTIVAS_DS = ["Amonestación verbal (Num. 8.3.1.a)", "Disposición de reparación del daño causado (Num. 8.3.1.b)", "Restricción temporal de recreación o extracurriculares bajo supervisión (Num. 8.3.1.c)", "Separación temporal del aula con permanencia en la IIEE y tareas pedagógicas (Num. 8.3.1.d)"]
 def _asegurar_schema_toe():
     with cursor() as (con, cur):
-        cur.execute("""CREATE TABLE IF NOT EXISTS incidencias(id INTEGER PRIMARY KEY AUTOINCREMENT,alumno_id INTEGER NOT NULL,periodo_id INTEGER,fecha TEXT NOT NULL,hora TEXT NOT NULL,lugar TEXT,gravedad TEXT NOT NULL,codigo_ds TEXT NOT NULL,tipificacion TEXT NOT NULL,descripcion_objetiva TEXT NOT NULL,testigos TEXT,accion_inmediata TEXT,medida_tipo TEXT,medida_detalle TEXT,version_estudiante TEXT,version_apoderado TEXT,descargo_en TEXT,duda_comite INTEGER DEFAULT 0,fecha_limite_comite TEXT,comite_resuelto INTEGER DEFAULT 0,es_reincidencia INTEGER DEFAULT 0,escalada_a_id INTEGER,incidencia_origen_ids TEXT,notificado_direccion INTEGER DEFAULT 0,notificado_direccion_en TEXT,plazo_24h_limite TEXT,comunicado_familia INTEGER DEFAULT 0,fecha_reunion_familia TEXT,acuerdos_familia TEXT,protocolo_violencia INTEGER DEFAULT 0,presunta_infraccion_penal INTEGER DEFAULT 0,comunicado_fiscalia_en TEXT,derivado_psicologia INTEGER DEFAULT 0,estado TEXT DEFAULT 'Abierta',registrado_por TEXT,resuelto_por TEXT,resuelto_en TEXT,created_at TEXT)""")
-        cur.execute("""CREATE TABLE IF NOT EXISTS suspensiones(id INTEGER PRIMARY KEY AUTOINCREMENT,alumno_id INTEGER NOT NULL,periodo_id INTEGER,incidencia_id INTEGER,tipo TEXT NOT NULL,dias_habiles INTEGER DEFAULT 3,fecha_inicio TEXT NOT NULL,fecha_fin TEXT,motivo TEXT NOT NULL,activo INTEGER DEFAULT 1,notificado_familia INTEGER DEFAULT 0,notificado_ugel INTEGER DEFAULT 0,creado_por TEXT,levantado_por TEXT,levantado_en TEXT,motivo_levantamiento TEXT,created_at TEXT)""")
-        cur.execute("""CREATE TABLE IF NOT EXISTS reconsideraciones(id INTEGER PRIMARY KEY AUTOINCREMENT,suspension_id INTEGER NOT NULL,alumno_id INTEGER NOT NULL,fecha_solicitud TEXT NOT NULL,fecha_limite_resolucion TEXT NOT NULL,solicitante TEXT,fundamento TEXT NOT NULL,estado TEXT DEFAULT 'Pendiente',resuelto_por TEXT,resolucion_detalle TEXT,resuelto_en TEXT)""")
-        cur.execute("""CREATE TABLE IF NOT EXISTS sesiones(id INTEGER PRIMARY KEY AUTOINCREMENT,usuario_id INTEGER NOT NULL,token_hash TEXT NOT NULL UNIQUE,ua_hash TEXT,ip TEXT,creado_en INTEGER NOT NULL,ultimo_uso INTEGER NOT NULL,expira_en INTEGER NOT NULL,activo INTEGER DEFAULT 1)""")
-        for idx_sql in [
+        for ddl in [
+            """CREATE TABLE IF NOT EXISTS incidencias(id INTEGER PRIMARY KEY AUTOINCREMENT,alumno_id INTEGER NOT NULL,periodo_id INTEGER,fecha TEXT NOT NULL,hora TEXT NOT NULL,lugar TEXT,gravedad TEXT NOT NULL,codigo_ds TEXT NOT NULL,tipificacion TEXT NOT NULL,descripcion_objetiva TEXT NOT NULL,testigos TEXT,accion_inmediata TEXT,medida_tipo TEXT,medida_detalle TEXT,version_estudiante TEXT,version_apoderado TEXT,descargo_en TEXT,duda_comite INTEGER DEFAULT 0,fecha_limite_comite TEXT,comite_resuelto INTEGER DEFAULT 0,es_reincidencia INTEGER DEFAULT 0,escalada_a_id INTEGER,incidencia_origen_ids TEXT,notificado_direccion INTEGER DEFAULT 0,notificado_direccion_en TEXT,plazo_24h_limite TEXT,comunicado_familia INTEGER DEFAULT 0,fecha_reunion_familia TEXT,acuerdos_familia TEXT,protocolo_violencia INTEGER DEFAULT 0,presunta_infraccion_penal INTEGER DEFAULT 0,comunicado_fiscalia_en TEXT,derivado_psicologia INTEGER DEFAULT 0,estado TEXT DEFAULT 'Abierta',registrado_por TEXT,resuelto_por TEXT,resuelto_en TEXT,created_at TEXT)""",
+            """CREATE TABLE IF NOT EXISTS suspensiones(id INTEGER PRIMARY KEY AUTOINCREMENT,alumno_id INTEGER NOT NULL,periodo_id INTEGER,incidencia_id INTEGER,tipo TEXT NOT NULL,dias_habiles INTEGER DEFAULT 3,fecha_inicio TEXT NOT NULL,fecha_fin TEXT,motivo TEXT NOT NULL,activo INTEGER DEFAULT 1,notificado_familia INTEGER DEFAULT 0,notificado_ugel INTEGER DEFAULT 0,creado_por TEXT,levantado_por TEXT,levantado_en TEXT,motivo_levantamiento TEXT,created_at TEXT)""",
+            """CREATE TABLE IF NOT EXISTS reconsideraciones(id INTEGER PRIMARY KEY AUTOINCREMENT,suspension_id INTEGER NOT NULL,alumno_id INTEGER NOT NULL,fecha_solicitud TEXT NOT NULL,fecha_limite_resolucion TEXT NOT NULL,solicitante TEXT,fundamento TEXT NOT NULL,estado TEXT DEFAULT 'Pendiente',resuelto_por TEXT,resolucion_detalle TEXT,resuelto_en TEXT)""",
+            """CREATE TABLE IF NOT EXISTS sesiones(id INTEGER PRIMARY KEY AUTOINCREMENT,usuario_id INTEGER NOT NULL,token_hash TEXT NOT NULL UNIQUE,ua_hash TEXT,ip TEXT,creado_en INTEGER NOT NULL,ultimo_uso INTEGER NOT NULL,expira_en INTEGER NOT NULL,activo INTEGER DEFAULT 1)""",
             "CREATE INDEX IF NOT EXISTS idx_inc_al ON incidencias(alumno_id, periodo_id)", "CREATE INDEX IF NOT EXISTS idx_susp_al ON suspensiones(alumno_id, activo)",
             "CREATE INDEX IF NOT EXISTS idx_al_dni ON alumnos(dni, activo)", "CREATE INDEX IF NOT EXISTS idx_al_sec_act ON alumnos(seccion_id, activo)",
             "CREATE INDEX IF NOT EXISTS idx_asist_al_f_t ON asistencias(alumno_id, fecha, tipo)", "CREATE INDEX IF NOT EXISTS idx_asist_f_tipo ON asistencias(fecha, tipo, estado)",
@@ -647,7 +619,7 @@ def _asegurar_schema_toe():
             "CREATE INDEX IF NOT EXISTS idx_perm_al_act ON permisos(alumno_id, activo, fecha_inicio, fecha_fin)", "CREATE INDEX IF NOT EXISTS idx_jp_al_f ON justificaciones_previas(alumno_id, fecha_objetivo, aplicada)",
             "CREATE INDEX IF NOT EXISTS idx_ses_hash ON sesiones(token_hash, activo)", "CREATE INDEX IF NOT EXISTS idx_ses_uid ON sesiones(usuario_id, activo)",
         ]:
-            try: cur.execute(idx_sql)
+            try: cur.execute(ddl)
             except Exception: pass
 @st.cache_data(ttl=300)
 def _feriados_set():
@@ -661,14 +633,11 @@ def _sumar_dias_habiles(fecha_base_str, dias):
 @st.cache_data(ttl=60)
 def _hay_suspensiones_temporales_activas():
     return _cur_one("SELECT 1 FROM suspensiones WHERE activo=1 AND tipo='Suspension Temporal' LIMIT 1") is not None
-_EXP_SUSP_LOCK = threading.Lock()
-_EXP_SUSP_LAST = 0.0
 def _expirar_suspensiones_vencidas(idal=None, cur=None, force=False):
-    global _EXP_SUSP_LAST
     if not _hay_suspensiones_temporales_activas():
         return
     now_ts = time.time()
-    if not force and idal is None and (now_ts - _EXP_SUSP_LAST) < 60:
+    if not force and idal is None and (now_ts - _S["exp_last"]) < 60:
         return
     hoy = hoy_str()
     w = "alumno_id=? AND " if idal else ""
@@ -680,7 +649,7 @@ def _expirar_suspensiones_vencidas(idal=None, cur=None, force=False):
     elif _cur_one(sql_chk, p):
         escribir(sql_upd, (timestamp_str(),) + p); _clr_susp()
     if idal is None:
-        with _EXP_SUSP_LOCK: _EXP_SUSP_LAST = now_ts
+        with _S["exp_lock"]: _S["exp_last"] = now_ts
 def _sancion_activa_alumno(idal, expirar=True, cur=None):
     if expirar: _expirar_suspensiones_vencidas(idal, cur=cur)
     sql = "SELECT * FROM suspensiones WHERE alumno_id=? AND activo=1 ORDER BY CASE tipo WHEN 'Separacion Definitiva' THEN 1 WHEN 'Suspension Temporal' THEN 2 WHEN 'Matricula Condicional' THEN 3 ELSE 4 END, id DESC LIMIT 1"
@@ -692,38 +661,26 @@ def _sancion_activa_alumno(idal, expirar=True, cur=None):
 def _resumen_toe_alumno(idal, cur=None):
     def _run(c):
         _expirar_suspensiones_vencidas(idal, cur=c)
-        p = obtener_periodo_activo(); pid = p["id"] if p else None
-        agg_i = c.execute(f"""SELECT
-            SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Leve' AND duda_comite=0 AND escalada_a_id IS NULL THEN 1 ELSE 0 END) AS leves_pend,
-            SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Grave' AND duda_comite=0 AND escalada_a_id IS NULL THEN 1 ELSE 0 END) AS graves_pend,
-            SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Leve' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_l,
-            SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Grave' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_g,
-            SUM(CASE WHEN {('periodo_id=? AND ' if pid else '')} gravedad='Muy Grave' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_mg,
-            SUM(CASE WHEN duda_comite=1 AND comite_resuelto=0 THEN 1 ELSE 0 END) AS n_comite,
-            SUM(CASE WHEN gravedad IN ('Grave','Muy Grave') AND notificado_direccion=0 THEN 1 ELSE 0 END) AS n_24h
-            FROM incidencias WHERE alumno_id=? AND estado!='Anulada'""", ((pid,)*5 + (idal,)) if pid else (idal,)).fetchone()
+        p = obtener_periodo_activo(); pid = p["id"] if p else None; cp = "periodo_id=? AND " if pid else ""
+        agg_i = c.execute(f"SELECT SUM(CASE WHEN {cp}gravedad='Leve' AND duda_comite=0 AND escalada_a_id IS NULL THEN 1 ELSE 0 END) AS leves_pend,SUM(CASE WHEN {cp}gravedad='Grave' AND duda_comite=0 AND escalada_a_id IS NULL THEN 1 ELSE 0 END) AS graves_pend,SUM(CASE WHEN {cp}gravedad='Leve' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_l,SUM(CASE WHEN {cp}gravedad='Grave' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_g,SUM(CASE WHEN {cp}gravedad='Muy Grave' AND duda_comite=0 THEN 1 ELSE 0 END) AS tot_mg,SUM(CASE WHEN duda_comite=1 AND comite_resuelto=0 THEN 1 ELSE 0 END) AS n_comite,SUM(CASE WHEN gravedad IN ('Grave','Muy Grave') AND notificado_direccion=0 THEN 1 ELSE 0 END) AS n_24h FROM incidencias WHERE alumno_id=? AND estado!='Anulada'", ((pid,)*5 + (idal,)) if pid else (idal,)).fetchone()
         rows_s = c.execute("SELECT * FROM suspensiones WHERE alumno_id=? ORDER BY id DESC", (idal,)).fetchall()
-        n_susp, sanc_act, mat_cond, sep_def = 0, None, None, None
+        n_susp, sanc_act, mat_cond, sep_def, best_prio = 0, None, None, None, 99
         prio = {"Separacion Definitiva": 1, "Suspension Temporal": 2, "Matricula Condicional": 3}
-        best_prio = 99
         for sr in rows_s:
-            if sr["tipo"] == "Suspension Temporal" and (pid is None or sr["periodo_id"] == pid):
-                n_susp += 1
+            if sr["tipo"] == "Suspension Temporal" and (pid is None or sr["periodo_id"] == pid): n_susp += 1
             if sr["activo"] == 1:
-                sd = dict(sr)
-                pr = prio.get(sd["tipo"], 4)
+                sd = dict(sr); pr = prio.get(sd["tipo"], 4)
                 if pr < best_prio: best_prio, sanc_act = pr, sd
                 if sd["tipo"] == "Matricula Condicional" and mat_cond is None: mat_cond = sd
                 if sd["tipo"] == "Separacion Definitiva" and sep_def is None: sep_def = sd
-        return {
-            "leves_pend": (agg_i["leves_pend"] or 0) if agg_i else 0, "graves_pend": (agg_i["graves_pend"] or 0) if agg_i else 0,
-            "total_leves": (agg_i["tot_l"] or 0) if agg_i else 0, "total_graves": (agg_i["tot_g"] or 0) if agg_i else 0,
-            "total_muy_graves": (agg_i["tot_mg"] or 0) if agg_i else 0, "total_suspensiones": n_susp,
-            "pendientes_comite": (agg_i["n_comite"] or 0) if agg_i else 0, "pendientes_24h": (agg_i["n_24h"] or 0) if agg_i else 0,
-            "sancion_activa": sanc_act, "matricula_condicional": mat_cond, "separacion_definitiva": sep_def,
-        }
+        return {"leves_pend": (agg_i["leves_pend"] or 0) if agg_i else 0, "graves_pend": (agg_i["graves_pend"] or 0) if agg_i else 0, "total_leves": (agg_i["tot_l"] or 0) if agg_i else 0, "total_graves": (agg_i["tot_g"] or 0) if agg_i else 0, "total_muy_graves": (agg_i["tot_mg"] or 0) if agg_i else 0, "total_suspensiones": n_susp, "pendientes_comite": (agg_i["n_comite"] or 0) if agg_i else 0, "pendientes_24h": (agg_i["n_24h"] or 0) if agg_i else 0, "sancion_activa": sanc_act, "matricula_condicional": mat_cond, "separacion_definitiva": sep_def}
     if cur is not None: return _run(cur)
     with cursor() as (con, c): return _run(c)
+def _est_toe_lbl(r_toe):
+    return "SEPARACION DEFINITIVA" if r_toe["separacion_definitiva"] else ("SUSPENDIDO" if (r_toe["sancion_activa"] and r_toe["sancion_activa"]["tipo"] == "Suspension Temporal") else ("MATRICULA CONDICIONAL" if r_toe["matricula_condicional"] else "REGULAR"))
+def _render_alertas_toe(alertas):
+    for aler in alertas:
+        (st.error if ("SUSPENSION" in aler or "SEPARACION" in aler) else st.warning)(aler, icon=":material/gavel:" if ("SUSPENSION" in aler or "SEPARACION" in aler) else ":material/warning:")
 def _alertas_disciplinarias_qr(idal, r_toe=None):
     r = r_toe if r_toe is not None else _resumen_toe_alumno(idal)
     alertas = []
@@ -1162,11 +1119,7 @@ def _render_mensaje_qr(msg, key_sfx="act"):
         if extra.get("alcanzo_limite"): clase = "qr-retenido"
         elif extra.get("ultima_oportunidad"): clase = "qr-ultima"
     st.markdown(f'<div class="qr-msg {clase}">' + (f'<div class="qr-evento">Evento: {_esc(ev)}</div>' if ev else '') + (f'<div class="qr-nombre">{_esc(nom_al)}</div>' if alumno else '') + f'<div class="qr-texto">{_esc(mensaje)}</div></div>', unsafe_allow_html=True)
-    for aler in (extra.get("alerta_toe") or []):
-        if "SUSPENSION" in aler or "SEPARACION" in aler:
-            st.error(aler, icon=":material/gavel:")
-        else:
-            st.warning(aler, icon=":material/warning:")
+    _render_alertas_toe(extra.get("alerta_toe") or [])
     if tipo == "BLOQUEADO" and alumno and alumno.get("id"):
         aid = alumno["id"]
         if extra.get("es_sancion_disciplinaria"):
@@ -1253,11 +1206,8 @@ def _render_form_incidencia(al, usuario, kp="inc_form", r_toe=None, rerun_scope=
 def _frag_perfil_incidencias(al, usuario, kp="pinc"):
     av_k = f"_aviso_{kp}_{al['id']}"
     _render_flash(av_k, banner=True)
-    r_toe = _resumen_toe_alumno(al["id"])
-    for aler in _alertas_disciplinarias_qr(al["id"], r_toe=r_toe):
-        (st.error if ("SUSPENSION" in aler or "SEPARACION" in aler) else st.warning)(aler, icon=":material/gavel:" if ("SUSPENSION" in aler or "SEPARACION" in aler) else ":material/warning:")
-    est_disc = "SEPARACION DEFINITIVA" if r_toe["separacion_definitiva"] else ("SUSPENDIDO" if (r_toe["sancion_activa"] and r_toe["sancion_activa"]["tipo"] == "Suspension Temporal") else ("MATRICULA CONDICIONAL" if r_toe["matricula_condicional"] else "REGULAR"))
-    _kpis([("Estado TOE", est_disc), ("Leves (ciclo)", r_toe["leves_pend"]), ("Graves (ciclo)", r_toe["graves_pend"]), ("Muy Graves", r_toe["total_muy_graves"]), ("Suspensiones", r_toe["total_suspensiones"])])
+    r_toe = _resumen_toe_alumno(al["id"]); _render_alertas_toe(_alertas_disciplinarias_qr(al["id"], r_toe=r_toe))
+    _kpis([("Estado TOE", _est_toe_lbl(r_toe)), ("Leves (ciclo)", r_toe["leves_pend"]), ("Graves (ciclo)", r_toe["graves_pend"]), ("Muy Graves", r_toe["total_muy_graves"]), ("Suspensiones", r_toe["total_suspensiones"])])
     with st.expander("Registrar nueva incidencia para este alumno", expanded=False, icon=":material/add_alert:"):
         _render_form_incidencia(al, usuario, kp=f"{kp}_new", r_toe=r_toe, rerun_scope="fragment")
     df_s = _safe_df(lambda: leer_df("SELECT * FROM suspensiones WHERE alumno_id=? ORDER BY id DESC", (al["id"],)))
@@ -1460,8 +1410,7 @@ def _perfil_alumno(idal, desde_escaner=False):
     if not desde_escaner and st.button("Volver a la lista", key="volver_perfil", icon=":material/arrow_back:"):
         st.session_state.pop("perfil_alumno_id", None); st.session_state.pop("_perfil_ultimo_id", None); st.rerun()
     nombre, inicial = _nombre_completo(al), (al['apellido_paterno'] or al['nombres'] or "?")[0].upper()
-    est_asist = "BLOQUEADO" if alumno_bloqueado(idal) is not None else "ACTIVO"
-    est_toe = "SEPARACION DEFINITIVA" if r_toe["separacion_definitiva"] else ("SUSPENDIDO" if (r_toe["sancion_activa"] and r_toe["sancion_activa"]["tipo"] == "Suspension Temporal") else ("MATRICULA CONDICIONAL" if r_toe["matricula_condicional"] else "REGULAR"))
+    est_asist, est_toe = ("BLOQUEADO" if alumno_bloqueado(idal) is not None else "ACTIVO"), _est_toe_lbl(r_toe)
     with st.container(border=True):
         c1, c2, c3 = st.columns([1, 3, 2])
         c1.markdown(f"<div style='text-align:center;font-size:3rem;font-weight:900;line-height:1.1;border:1px solid rgba(128,128,128,0.3);border-radius:10px;padding:10px;'>{_esc(inicial)}</div>", unsafe_allow_html=True)
@@ -1476,14 +1425,7 @@ def metricas_dia_turno(fecha, id_turno):
     fd = to_date(fecha)
     with cursor() as (con, cur):
         tot = cur.execute("SELECT COUNT(*) AS n FROM alumnos a JOIN secciones s ON a.seccion_id=s.id WHERE a.activo=1 AND s.turno_id=?", (id_turno,)).fetchone()["n"]
-        ag = cur.execute("""SELECT
-            COALESCE(SUM(CASE WHEN ast.tipo='clases' AND ast.estado='Puntual' THEN 1 ELSE 0 END),0) AS puntuales,
-            COALESCE(SUM(CASE WHEN ast.tipo='clases' AND ast.estado='Tardanza' THEN 1 ELSE 0 END),0) AS tardanzas,
-            COALESCE(SUM(CASE WHEN ast.tipo='clases' AND ast.estado='Falta' THEN 1 ELSE 0 END),0) AS faltas,
-            COALESCE(SUM(CASE WHEN ast.estado='Permiso' THEN 1 ELSE 0 END),0) AS permisos,
-            COALESCE(SUM(CASE WHEN ast.tipo='reforzamiento' AND ast.estado='Asistio' THEN 1 ELSE 0 END),0) AS ref_asistio,
-            COALESCE(SUM(CASE WHEN ast.justificada=1 THEN 1 ELSE 0 END),0) AS justificadas
-            FROM asistencias ast JOIN alumnos a ON ast.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id WHERE ast.fecha=? AND s.turno_id=?""", (fd, id_turno)).fetchone()
+        ag = cur.execute("SELECT COALESCE(SUM(CASE WHEN ast.tipo='clases' AND ast.estado='Puntual' THEN 1 ELSE 0 END),0) AS puntuales,COALESCE(SUM(CASE WHEN ast.tipo='clases' AND ast.estado='Tardanza' THEN 1 ELSE 0 END),0) AS tardanzas,COALESCE(SUM(CASE WHEN ast.tipo='clases' AND ast.estado='Falta' THEN 1 ELSE 0 END),0) AS faltas,COALESCE(SUM(CASE WHEN ast.estado='Permiso' THEN 1 ELSE 0 END),0) AS permisos,COALESCE(SUM(CASE WHEN ast.tipo='reforzamiento' AND ast.estado='Asistio' THEN 1 ELSE 0 END),0) AS ref_asistio,COALESCE(SUM(CASE WHEN ast.justificada=1 THEN 1 ELSE 0 END),0) AS justificadas FROM asistencias ast JOIN alumnos a ON ast.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id WHERE ast.fecha=? AND s.turno_id=?", (fd, id_turno)).fetchone()
         blq = cur.execute("SELECT COUNT(DISTINCT b.alumno_id) AS n FROM bloqueos b JOIN alumnos a ON b.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id WHERE b.activo=1 AND s.turno_id=?", (id_turno,)).fetchone()["n"]
     return {"total": tot, "puntuales": ag["puntuales"], "tardanzas": ag["tardanzas"], "faltas": ag["faltas"], "permisos": ag["permisos"], "ref_asistio": ag["ref_asistio"], "justificadas": ag["justificadas"], "bloqueados": blq}
 def ultimos_registros_turno(fecha, id_turno, limite=30): return leer_df("SELECT a.dni,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'') AS apellidos,a.nombres,g.nombre AS grado,s.nombre AS seccion,t.nombre AS turno,ast.tipo,ast.hora,ast.estado FROM asistencias ast JOIN alumnos a ON ast.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE ast.fecha=? AND ast.hora IS NOT NULL AND s.turno_id=? ORDER BY ast.hora DESC LIMIT ?", (to_date(fecha), id_turno, limite))
@@ -2007,101 +1949,47 @@ def _escaner_toe_o_consulta(modo, cam_activa, usuario, scan_res=None, render_sca
         st.session_state.pop("_toe_scan_al_id", None); st.session_state.pop("_toe_cam_ultimo_res", None); st.rerun()
     r_toe = _resumen_toe_alumno(al["id"])
     if modo == "Incidencia":
-        for aler in _alertas_disciplinarias_qr(al["id"], r_toe=r_toe):
-            (st.error if ("SUSPENSION" in aler or "SEPARACION" in aler) else st.warning)(aler, icon=":material/gavel:" if ("SUSPENSION" in aler or "SEPARACION" in aler) else ":material/warning:")
+        _render_alertas_toe(_alertas_disciplinarias_qr(al["id"], r_toe=r_toe))
         _render_form_incidencia(al, usuario, kp="toe_cam", r_toe=r_toe)
     else:
         _perfil_alumno(al["id"], desde_escaner=True)
 def vista_puerta():
-    usuario, fecha = st.session_state["user"], hoy_str()
+    if not (usuario := _req_rol("Admin", "Auxiliar")): return
+    fecha = hoy_str()
     try: _control_faltas()
     except Exception as e: log.warning(f"No se pudieron procesar faltas: {e}")
     _hud("Control de Puerta y Escáner TOE", f"Telemetría de ingreso en vivo · {hora_corta()}", icon="qr_code_scanner", badge=fecha)
     _buscador_rapido_puerta()
     modos_disp = ["Asistencia", "Incidencia", "Consulta Perfil", "Manual (Asistencias)"]
-    modos_ui = {
-        "Asistencia": ":green[:material/qr_code_scanner:] **Asistencia**",
-        "Incidencia": ":red[:material/gavel:] **Incidencia**",
-        "Consulta Perfil": ":blue[:material/badge:] **Consulta Perfil**",
-        "Manual (Asistencias)": ":orange[:material/edit_note:] **Manual**",
-    }
-    modos_desc = {
-        "Asistencia": ("#22C55E", "rgba(34,197,94,0.14)", "MODO ACTIVO: ASISTENCIA — Escaneo de ingreso al colegio"),
-        "Incidencia": ("#EF4444", "rgba(239,68,68,0.14)", "MODO ACTIVO: INCIDENCIA — Registro de faltas disciplinarias TOE"),
-        "Consulta Perfil": ("#38BDF8", "rgba(56,189,248,0.14)", "MODO ACTIVO: CONSULTA PERFIL — Ficha completa del estudiante"),
-        "Manual (Asistencias)": ("#F59E0B", "rgba(245,158,11,0.14)", "MODO ACTIVO: MANUAL — Marcado sin cámara por sección"),
-    }
-    st.markdown("""<style>
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[data-testid="stWidgetLabel"] p,
-.st-key-puerta_modo div[data-testid="stWidgetLabel"] p{font-size:1.05rem!important;font-weight:800!important;letter-spacing:.03em;text-transform:uppercase}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"],
-.st-key-puerta_modo div[role="radiogroup"]{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:10px!important;width:100%!important}
-@media (max-width:720px){
-  [data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"],
-  .st-key-puerta_modo div[role="radiogroup"]{grid-template-columns:repeat(2,minmax(0,1fr))!important}
-}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label,
-.st-key-puerta_modo div[role="radiogroup"]>label{margin:0!important;padding:11px 12px!important;border-radius:10px!important;border:2px solid rgba(148,163,184,.3)!important;background:rgba(148,163,184,.06)!important;transition:all .15s ease!important;align-items:center!important;width:100%!important}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label p,
-.st-key-puerta_modo div[role="radiogroup"]>label p{font-size:1.1rem!important;font-weight:800!important;line-height:1.2!important;margin:0!important;display:flex!important;align-items:center!important;gap:6px!important}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label span[data-testid="stIconMaterial"],
-.st-key-puerta_modo div[role="radiogroup"]>label span[data-testid="stIconMaterial"]{font-size:1.45rem!important}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(1),
-.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(1){border-color:rgba(34,197,94,.45)!important}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(2),
-.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(2){border-color:rgba(239,68,68,.45)!important}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(3),
-.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(3){border-color:rgba(56,189,248,.45)!important}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(4),
-.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(4){border-color:rgba(245,158,11,.45)!important}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(1):has(input:checked),
-.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(1):has(input:checked){border-color:#22C55E!important;background:rgba(34,197,94,.2)!important;box-shadow:0 0 0 1px #22C55E}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(2):has(input:checked),
-.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(2):has(input:checked){border-color:#EF4444!important;background:rgba(239,68,68,.2)!important;box-shadow:0 0 0 1px #EF4444}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(3):has(input:checked),
-.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(3):has(input:checked){border-color:#38BDF8!important;background:rgba(56,189,248,.2)!important;box-shadow:0 0 0 1px #38BDF8}
-[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(4):has(input:checked),
-.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(4):has(input:checked){border-color:#F59E0B!important;background:rgba(245,158,11,.2)!important;box-shadow:0 0 0 1px #F59E0B}
-.st-key-puerta_cam_activa label p{font-size:1.08rem!important;font-weight:800!important}
-</style>""", unsafe_allow_html=True)
+    modos_ui = {"Asistencia": ":green[:material/qr_code_scanner:] **Asistencia**", "Incidencia": ":red[:material/gavel:] **Incidencia**", "Consulta Perfil": ":blue[:material/badge:] **Consulta Perfil**", "Manual (Asistencias)": ":orange[:material/edit_note:] **Manual**"}
+    modos_desc = {"Asistencia": ("#22C55E", "rgba(34,197,94,0.14)", "MODO ACTIVO: ASISTENCIA — Escaneo de ingreso al colegio"), "Incidencia": ("#EF4444", "rgba(239,68,68,0.14)", "MODO ACTIVO: INCIDENCIA — Registro de faltas disciplinarias TOE"), "Consulta Perfil": ("#38BDF8", "rgba(56,189,248,0.14)", "MODO ACTIVO: CONSULTA PERFIL — Ficha completa del estudiante"), "Manual (Asistencias)": ("#F59E0B", "rgba(245,158,11,0.14)", "MODO ACTIVO: MANUAL — Marcado sin cámara por sección")}
+    st.markdown("""<style>[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[data-testid="stWidgetLabel"] p,.st-key-puerta_modo div[data-testid="stWidgetLabel"] p{font-size:1.05rem!important;font-weight:800!important;letter-spacing:.03em;text-transform:uppercase}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"],.st-key-puerta_modo div[role="radiogroup"]{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:10px!important;width:100%!important}@media (max-width:720px){[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"],.st-key-puerta_modo div[role="radiogroup"]{grid-template-columns:repeat(2,minmax(0,1fr))!important}}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label,.st-key-puerta_modo div[role="radiogroup"]>label{margin:0!important;padding:11px 12px!important;border-radius:10px!important;border:2px solid rgba(148,163,184,.3)!important;background:rgba(148,163,184,.06)!important;transition:all .15s ease!important;align-items:center!important;width:100%!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label p,.st-key-puerta_modo div[role="radiogroup"]>label p{font-size:1.1rem!important;font-weight:800!important;line-height:1.2!important;margin:0!important;display:flex!important;align-items:center!important;gap:6px!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label span[data-testid="stIconMaterial"],.st-key-puerta_modo div[role="radiogroup"]>label span[data-testid="stIconMaterial"]{font-size:1.45rem!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(1),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(1){border-color:rgba(34,197,94,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(2),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(2){border-color:rgba(239,68,68,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(3),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(3){border-color:rgba(56,189,248,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(4),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(4){border-color:rgba(245,158,11,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(1):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(1):has(input:checked){border-color:#22C55E!important;background:rgba(34,197,94,.2)!important;box-shadow:0 0 0 1px #22C55E}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(2):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(2):has(input:checked){border-color:#EF4444!important;background:rgba(239,68,68,.2)!important;box-shadow:0 0 0 1px #EF4444}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(3):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(3):has(input:checked){border-color:#38BDF8!important;background:rgba(56,189,248,.2)!important;box-shadow:0 0 0 1px #38BDF8}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(4):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(4):has(input:checked){border-color:#F59E0B!important;background:rgba(245,158,11,.2)!important;box-shadow:0 0 0 1px #F59E0B}.st-key-puerta_cam_activa label p{font-size:1.08rem!important;font-weight:800!important}</style>""", unsafe_allow_html=True)
     if st.session_state.get("puerta_modo") not in modos_disp: st.session_state["puerta_modo"] = "Asistencia"
     with st.container(border=True):
-        c_mod, c_sw = st.columns([5, 1])
-        c_mod.markdown('<span class="puerta-radio-hook"></span>', unsafe_allow_html=True)
+        c_mod, c_sw = st.columns([5, 1]); c_mod.markdown('<span class="puerta-radio-hook"></span>', unsafe_allow_html=True)
         modo = c_mod.radio("Elige el modo de operación", modos_disp, key="puerta_modo", horizontal=True, format_func=lambda m: modos_ui.get(m, m))
         cam_activa = c_sw.toggle("Cámara", value=True, key="puerta_cam_activa") if modo != "Manual (Asistencias)" else False
         mc_col, mc_bg, mc_txt = modos_desc[modo]
         st.markdown(f"<div style='margin-top:8px;padding:9px 14px;border-radius:8px;border-left:5px solid {mc_col};background:{mc_bg};font-size:1.04rem;font-weight:800;letter-spacing:.02em;'>{mc_txt}</div>", unsafe_allow_html=True)
-    modo_ant = st.session_state.get("_ultimo_modo")
-    modo_cambio = (modo_ant is not None and modo_ant != modo)
+    modo_ant = st.session_state.get("_ultimo_modo"); modo_cambio = (modo_ant is not None and modo_ant != modo)
     st.session_state["_ultimo_modo"], st.session_state["_ultimo_cam_activa"] = modo, cam_activa
     estado_asist = _puerta_estado_asistencia(fecha) if modo == "Asistencia" else None
-    puede_cam = cam_activa and (
-        (modo in ("Incidencia", "Consulta Perfil"))
-        or (modo == "Asistencia" and bool(estado_asist and estado_asist[0] and estado_asist[3]) and not st.session_state.get("_qr_desbloqueo_exitoso"))
-    )
+    puede_cam = cam_activa and ((modo in ("Incidencia", "Consulta Perfil")) or (modo == "Asistencia" and bool(estado_asist and estado_asist[0] and estado_asist[3]) and not st.session_state.get("_qr_desbloqueo_exitoso")))
     with st.container():
         if puede_cam:
-            sonido_ev = st.session_state.pop("_qr_sonido_pendiente", None)
-            overlay_ev = st.session_state.pop("_qr_overlay_pendiente", None)
-            scan_res = qr_scanner(key="puerta_qr_unico", on_scan=lambda: None, sound_event=sonido_ev, overlay_event=overlay_ev)
-        else:
-            scan_res = None
-    if modo_cambio:
-        scan_res = None
+            scan_res = qr_scanner(key="puerta_qr_unico", on_scan=lambda: None, sound_event=st.session_state.pop("_qr_sonido_pendiente", None), overlay_event=st.session_state.pop("_qr_overlay_pendiente", None))
+        else: scan_res = None
+    if modo_cambio: scan_res = None
     with st.container():
         if modo == "Asistencia":
-            if cam_activa or not (estado_asist and estado_asist[0] and estado_asist[3]):
-                _puerta_escanear(usuario, fecha, scan_res=scan_res, render_scanner=False, estado_asist=estado_asist)
-            else:
-                st.info("Cámara apagada. Activa el interruptor 'Cámara' para reanudar el escaneo.", icon=":material/videocam_off:")
-        elif modo in ("Incidencia", "Consulta Perfil"):
-            _escaner_toe_o_consulta(modo, cam_activa, usuario, scan_res=scan_res, render_scanner=False)
-        else:
-            _puerta_manual(usuario, fecha)
+            if cam_activa or not (estado_asist and estado_asist[0] and estado_asist[3]): _puerta_escanear(usuario, fecha, scan_res=scan_res, render_scanner=False, estado_asist=estado_asist)
+            else: st.info("Cámara apagada. Activa el interruptor 'Cámara' para reanudar el escaneo.", icon=":material/videocam_off:")
+        elif modo in ("Incidencia", "Consulta Perfil"): _escaner_toe_o_consulta(modo, cam_activa, usuario, scan_res=scan_res, render_scanner=False)
+        else: _puerta_manual(usuario, fecha)
 def vista_bloqueados():
+    if not (usuario := _req_rol("Admin", "Direccion", "Auxiliar")): return
     _hud("Control de Bloqueados", "Retención por asistencia / tardanzas acumuladas", icon="block", badge="ASISTENCIA")
-    usuario, df = st.session_state["user"], listar_bloqueados()
+    df = listar_bloqueados()
     if df.empty: st.success("No hay alumnos bloqueados actualmente.", icon=":material/check_circle:"); return
     _kpis([("Alumnos Bloqueados", len(df)), ("Automáticos", int((df["origen"] == "automatico").sum())), ("Manuales", int((df["origen"] == "manual").sum()))])
     st.dataframe(df, use_container_width=True, hide_index=True)
@@ -2851,7 +2739,9 @@ def _bk_key_valida(clave):
     r = _cur_one("SELECT valor FROM config WHERE clave=?", ("backup_key_hash",))
     return bool(r and r["valor"] and verificar_password(clave, r["valor"]))
 def _bk_tiene_clave():
-    return bool(os.environ.get("BACKUP_ADMIN_KEY", "").strip() or (_cur_one("SELECT valor FROM config WHERE clave=?", ("backup_key_hash",)) or {}).get("valor"))
+    if os.environ.get("BACKUP_ADMIN_KEY", "").strip(): return True
+    r = _cur_one("SELECT valor FROM config WHERE clave=?", ("backup_key_hash",))
+    return bool(r and r["valor"])
 def _bk_log(archivo, msg):
     limpio = re.sub(r"[\r\n]+", " ", str(msg))
     with open(archivo, "a", encoding="utf-8") as f: f.write(limpio + "\n")
@@ -2912,7 +2802,7 @@ def vista_backup():
                     with st.spinner("Descargando y restaurando..."):
                         from sync import descargar_bd_especifica
                         if descargar_bd_especifica(ops[sel], DB_PATH):
-                            _clear_caches(); st.cache_resource.clear(); aplicar_schema(); _asegurar_schema_toe()
+                            _clear_caches(); st.cache_resource.clear(); aplicar_schema(); _asegurar_schema_toe(); escribir("UPDATE sesiones SET activo=0")
                             u_res = _cur_one("SELECT id,rol,activo FROM usuarios WHERE LOWER(usuario)=?", (usuario["usuario"],))
                             if u_res and u_res["activo"] == 1 and u_res["rol"] == "Admin": _crear_sesion(u_res["id"])
                             else: cerrar_sesion()
@@ -3077,8 +2967,9 @@ def _frag_inc_historial():
         sel_pdf = c_e2.selectbox("Seleccionar incidencia para Acta PDF", list(ops_pdf.keys()), key="toe_hist_pdf_sel"); pdf_a = generar_acta_incidencia_pdf(ops_pdf[sel_pdf])
         if pdf_a: st.download_button("Descargar Acta Formal PDF (Num. 8.2)", pdf_a, f"acta_incidencia_{ops_pdf[sel_pdf]}.pdf", "application/pdf", type="primary", icon=":material/picture_as_pdf:", use_container_width=True)
 def vista_incidencias():
+    if not (usuario := _req_rol("Admin", "Direccion", "Auxiliar")): return
     _hud("Centro de Gestión TOE", "Disciplina escolar y medidas correctivas · D.S. N° 021-2026-MINEDU", icon="gavel", badge="D.S. 021-2026")
-    usuario = st.session_state["user"]; _expirar_suspensiones_vencidas()
+    _expirar_suspensiones_vencidas()
     t1, t2, t3, t4 = st.tabs([":material/notifications_active: Alertas y Medidas", ":material/add_alert: Registrar Incidencia", ":material/history_edu: Historial y Actas", ":material/menu_book: Normativa D.S. 021-2026"])
     with t1: _frag_inc_alertas(usuario)
     with t2: _frag_inc_registrar(usuario)
@@ -3123,13 +3014,11 @@ def _control_faltas():
     st.session_state["_ultimo_control_faltas"] = t
     try: procesar_faltas_parciales()
     except Exception as e: log.warning(f"No se pudieron procesar faltas al cierre: {e}")
-_R2_CHECK_LOCK, _R2_LAST_CHECK = threading.Lock(), 0.0
 def _verificar_backup_por_tiempo():
-    global _R2_LAST_CHECK
-    if time.time() - _R2_LAST_CHECK < 1800: return
-    with _R2_CHECK_LOCK:
-        if time.time() - _R2_LAST_CHECK < 1800: return
-        _R2_LAST_CHECK = time.time()
+    if time.time() - _S["r2_last"] < 1800: return
+    with _S["r2_lock"]:
+        if time.time() - _S["r2_last"] < 1800: return
+        _S["r2_last"] = time.time()
     def _worker():
         try:
             from sync import _get_r2_client
