@@ -1120,11 +1120,15 @@ def _procesar_escaneo(dni, resolviendo_psico=False):
     c = st.session_state.get("_qr_sonido_contador", 0) + 1; st.session_state["_qr_sonido_contador"] = c
     st.session_state["_qr_sonido_pendiente"] = {"kind": sonido, "nonce": c, "ts": time.time()}
     st.session_state["_qr_overlay_pendiente"] = {"kind": ov_kind, "title": ov_title, "sub": ov_sub, "hora": hr_c, "nonce": c}
-def _emitir_feedback_qr(kind, title="", sub="", ov_kind=None, hora="", nonce=None):
+def _emitir_feedback_qr(kind, title="", sub="", ov_kind=None, hora="", nonce=None, slot=None):
     ok_k = ov_kind or kind
     if kind or ok_k:
         kj, okj, tj, sj, hj, nj = json.dumps(kind or ""), json.dumps(ok_k or ""), json.dumps(title or ""), json.dumps(sub or ""), json.dumps(hora or ""), json.dumps(nonce)
-        st.components.v1.html(f"<script>(function(){{try{{var p=window.parent||window;if({kj}){{if(typeof p.__qrFeedback==='function')p.__qrFeedback({kj});else if(typeof window.__qrFeedback==='function')window.__qrFeedback({kj});}}if({okj}){{if(typeof p.__qrOverlay==='function')p.__qrOverlay({okj},{tj},{sj},{hj},{nj});else if(typeof window.__qrOverlay==='function')window.__qrOverlay({okj},{tj},{sj},{hj},{nj});}}}}catch(e){{}}}})();</script>", height=0)
+        html_js = f"<script>(function(){{try{{var p=window.parent||window;if({kj}){{if(typeof p.__qrFeedback==='function')p.__qrFeedback({kj});else if(typeof window.__qrFeedback==='function')window.__qrFeedback({kj});}}if({okj}){{if(typeof p.__qrOverlay==='function')p.__qrOverlay({okj},{tj},{sj},{hj},{nj});else if(typeof window.__qrOverlay==='function')window.__qrOverlay({okj},{tj},{sj},{hj},{nj});}}}}catch(e){{}}}})();</script>"
+        if slot is not None:
+            with slot: st.components.v1.html(html_js, height=0)
+        else:
+            st.components.v1.html(html_js, height=0)
 def _qr_tiene_temporizador_activo():
     ms = st.session_state.get("_qr_mensajes") or []
     return bool(ms and ms[0].get("tipo") in ("PREGUNTA_PSICO", "BLOQUEADO"))
@@ -1157,14 +1161,13 @@ def escaner_qr_continuo(key="qr_scanner", scan_res=None, render_scanner=True):
         result = None if st.session_state.get("_qr_desbloqueo_exitoso") else qr_scanner(key=f"qr_{key}_{st.session_state.get('_qr_mount_id', 0)}", on_scan=lambda: None, sound_event=sonido_ev, overlay_event=overlay_ev)
     else:
         result = scan_res
+    s_ev, o_ev = None, None
     if result is not None and getattr(result, "qr_dni", None):
         dni, ult = str(result.qr_dni).strip(), st.session_state.get("_ultimo_qr_scan", {})
         if not (ult.get("dni") == dni and (time.time() - ult.get("ts", 0)) < 5.0):
             st.session_state["_ultimo_qr_scan"] = {"dni": dni, "ts": time.time()}; _procesar_escaneo(dni)
             s_ev = st.session_state.pop("_qr_sonido_pendiente", None) or {}
             o_ev = st.session_state.pop("_qr_overlay_pendiente", None) or {}
-            if s_ev or o_ev:
-                _emitir_feedback_qr(s_ev.get("kind", ""), o_ev.get("title", ""), o_ev.get("sub", ""), ov_kind=o_ev.get("kind", ""), hora=o_ev.get("hora", ""), nonce=o_ev.get("nonce"))
     desbloq = st.session_state.get("_qr_desbloqueo_exitoso")
     if desbloq:
         st.success(f"**{desbloq['nombre']}** desbloqueado con éxito. **Vuelve a escanear su QR**.")
@@ -1174,6 +1177,9 @@ def escaner_qr_continuo(key="qr_scanner", scan_res=None, render_scanner=True):
         _frag_qr_mensajes_live()
     else:
         _render_qr_mensajes_bloque()
+    fb_slot = st.empty()
+    if s_ev or o_ev:
+        _emitir_feedback_qr(s_ev.get("kind", ""), o_ev.get("title", ""), o_ev.get("sub", ""), ov_kind=o_ev.get("kind", ""), hora=o_ev.get("hora", ""), nonce=o_ev.get("nonce"), slot=fb_slot)
     ult_scan = st.session_state.get("_ultimo_qr_scan", {})
     if ult_scan and (time.time() - ult_scan.get("ts", 0)) > 10: st.session_state.pop("_ultimo_qr_scan", None)
 def _render_countdown_banner(restante, nota, color="#EAB308"):
@@ -3436,7 +3442,7 @@ def _preparar_pwa_toeceyarina(mtime_key=0.0):
         log.warning(f"No se pudo preparar iconos PWA desde escudo.png: {e}")
         return None
 def _inyectar_meta_pwa():
-    if st.session_state.get("puerta_qr_unico") and st.session_state.get("_pwa_meta_ok"): return
+    if st.session_state.get("_pwa_meta_ok"): return
     esc_p = _ruta_escudo()
     if not esc_p: return
     info = _preparar_pwa_toeceyarina(esc_p.stat().st_mtime)
@@ -3521,7 +3527,7 @@ def main():
     _esc_p = _ruta_escudo()
     st.set_page_config(page_title="Toeceyarina - I.E. Yarinacocha", page_icon=str(_esc_p) if _esc_p else ":material/school:", layout="wide", initial_sidebar_state="expanded")
     try:
-        inicializar_bd(); aplicar_estilos(); _inyectar_meta_pwa(); _verificar_backup_por_tiempo()
+        inicializar_bd(); aplicar_estilos(); _verificar_backup_por_tiempo()
         for qp in ("sesion", "ts"):
             if qp in st.query_params: del st.query_params[qp]
         if (cs := st.session_state.pop("_cookie_sync", None)): _emitir_cookie_js(*cs)
@@ -3546,4 +3552,5 @@ def main():
         _render_flash("_flash_aviso", banner=False)
         if op: _enrutar(op, st.session_state["user"])
     except Exception as e: st.error(f"Error inesperado: {e}", icon=":material/error:"); log.exception("Error en main")
+    finally: _inyectar_meta_pwa()
 if __name__ == "__main__": main()
