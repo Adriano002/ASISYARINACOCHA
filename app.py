@@ -22,7 +22,8 @@ C_PRIMARIO, PBK_ITER, PBK_ALG, MAX_INTENTOS, MIN_BLOQUEO = "#B85C38", 260_000, "
 PUNTUAL, TARDANZA, FALTA, PERMISO, REF_ASISTIO = "Puntual", "Tardanza", "Falta", "Permiso", "Asistio"
 ACC_PERDONADO, ACC_DERIVADO = "PERDONADO", "DERIVADO_DIRECCION"
 VENT_CLASES, VENT_REF, TIPO_ASIST_EVENTO = "clases", "reforzamiento", "evento"
-MAX_DIAS_PERMISO, HORAS_CIERRE_EVENTO, LIMITE_NUEVO, LIMITE_REINCIDENTE = 7, 2, 3, 1
+MAX_DIAS_PERMISO, HORAS_CIERRE_EVENTO, LIMITE_NUEVO, LIMITE_REINCIDENTE = 7, 2, 3, 3
+QR_PROMPT_TIMEOUT_SEC = 10
 COOKIE_NAME, SESSION_IDLE_SEC, SESSION_MAX_SEC, IP_RL_MAX, IP_RL_WIN = "ty_sid", 28800, 604800, 12, 300
 @st.cache_resource
 def _srv_state():
@@ -43,7 +44,7 @@ def _clr_susp():
     try: _hay_suspensiones_temporales_activas.clear()
     except Exception: pass
 def _clr_psico():
-    for k in ("_psico_preguntar", "_psico_dni", "_psico_afirmativo"): st.session_state.pop(k, None)
+    for k in ("_psico_preguntar", "_psico_dni", "_psico_afirmativo", "_psico_timestamp"): st.session_state.pop(k, None)
 def _cur_one(sql, p=()):
     with cursor() as (con, cur): cur.execute(sql, p); return cur.fetchone()
 def _cur_all(sql, p=()):
@@ -483,7 +484,13 @@ def _fecha_ultimo_desbloqueo(idal): f = _cur_one("SELECT fecha_fin FROM bloqueos
 def _es_reincidente(idal): return _fecha_ultimo_desbloqueo(idal) is not None
 def contar_tardanzas_desde_ultimo_desbloqueo(idal):
     desde = _fecha_ultimo_desbloqueo(idal)
-    r = _cur_one("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND periodo_id=(SELECT id FROM periodos WHERE activo=1 LIMIT 1)", (idal,)) if desde is None else _cur_one("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND fecha > ?", (idal, desde.date() if hasattr(desde, "date") else desde))
+    if desde is None:
+        r = _cur_one("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND periodo_id=(SELECT id FROM periodos WHERE activo=1 LIMIT 1)", (idal,))
+    else:
+        desde_s = desde.strftime("%Y-%m-%d %H:%M:%S") if hasattr(desde, "strftime") else str(desde).strip()
+        if len(desde_s) == 10: desde_s += " 23:59:59"
+        desde_d = to_date(desde_s[:10])
+        r = _cur_one('SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND (fecha > ? OR (fecha = ? AND COALESCE("timestamp", \'\') > ?))', (idal, desde_d, desde_d, desde_s))
     return r["n"] or 0
 def contar_tardanzas_injustificadas(idal, pid=None):
     r = _cur_one("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND periodo_id=?", (idal, pid)) if pid is not None else _cur_one("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0", (idal,))
@@ -520,8 +527,14 @@ def registrar_asistencia_manual_pasada(dni, fecha_str, estado, usuario, obs=""):
     return True, f"{_nombre_completo(al)} marcado como {estado} ({fecha_str})."
 def vista_mantenimiento_datos():
     if not (usuario := _req_rol("Admin")): return
-    _hud("Mantenimiento y Contingencia", "Recuperación operativa y compactación de BD", icon="build", badge="CONTINGENCIA")
-    tabs = st.tabs([":material/edit_calendar: Registro Manual (Pasado)", ":material/cleaning_services: Limpiar Base de Datos (R2)"])
+    _hud("Mantenimiento y Datos", "Contingencia, limpieza, usuarios, respaldos y auditoría", icon="build", badge="ADMINISTRACIÓN")
+    tabs = st.tabs([
+        ":material/edit_calendar: Registro Manual (Pasado)",
+        ":material/cleaning_services: Limpiar Base de Datos (R2)",
+        ":material/admin_panel_settings: Usuarios",
+        ":material/cloud_sync: Backup",
+        ":material/policy: Auditoría y Periodos",
+    ])
     with tabs[0]:
         st.info("Usa esta opción si hubo caída de internet o luz y se tomó asistencia en papel.", icon=":material/info:")
         fecha_str = st.date_input("Selecciona la fecha a registrar", max_value=hoy_date(), key="fecha_pasado").strftime("%Y-%m-%d")
@@ -549,6 +562,9 @@ def vista_mantenimiento_datos():
                         if ba == 0 and bt == 0: st.info("No hay registros tan antiguos para borrar.", icon=":material/info:")
                         else: st.success(f"Limpieza exitosa: {ba} asistencias y {bt} tardanzas anteriores al {fl} eliminadas.", icon=":material/check_circle:")
                     except Exception as e: st.error(f"Error al limpiar: {e}", icon=":material/error:")
+    with tabs[2]: _contenido_usuarios(usuario)
+    with tabs[3]: _contenido_backup(usuario)
+    with tabs[4]: _contenido_auditoria(usuario)
 def _aplicar_just_prev(cur, idal, fecha, tipo):
     cur.execute("SELECT id FROM justificaciones_previas WHERE alumno_id=? AND fecha_objetivo=? AND tipo=? AND aplicada=0", (idal, to_date(fecha), tipo)); f = cur.fetchone()
     if f: cur.execute("UPDATE justificaciones_previas SET aplicada=1 WHERE id=?", (f["id"],)); return True
@@ -943,7 +959,10 @@ def registrar_entrada(dni, usuario, origen="qr"):
         if desde is None:
             r_np = cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND periodo_id=?", (al["id"], pid)).fetchone() if pid is not None else cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0", (al["id"],)).fetchone()
         else:
-            r_np = cur.execute("SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND fecha > ?", (al["id"], desde.date() if hasattr(desde, "date") else desde)).fetchone()
+            desde_s = desde.strftime("%Y-%m-%d %H:%M:%S") if hasattr(desde, "strftime") else str(desde).strip()
+            if len(desde_s) == 10: desde_s += " 23:59:59"
+            desde_d = to_date(desde_s[:10])
+            r_np = cur.execute('SELECT COUNT(*) AS n FROM tardanzas WHERE alumno_id=? AND justificada=0 AND (fecha > ? OR (fecha = ? AND COALESCE("timestamp", \'\') > ?))', (al["id"], desde_d, desde_d, desde_s)).fetchone()
         n_previas = (r_np["n"] or 0) if r_np else 0
         if n_previas >= limite:
             cur.execute("INSERT INTO bloqueos(alumno_id,motivo,activo,fecha_inicio,creado_por,origen) VALUES(?,?,1,?,?,'automatico')", (al["id"], f"{n_previas} tardanza(s) acumulada(s) - reincidente={reincidente}", fecha_str, usuario["usuario"]))
@@ -1050,15 +1069,58 @@ def _qr_overlay_info(ok, tipo, msg, extra, fallback_dni=""):
         return "tardanza", tit, sub
     if tipo == "REFORZAMIENTO": return "reforzamiento", "REFORZAMIENTO", nom
     return "puntual", "PUNTUAL", nom
+_QR_UI_CSS = """<style>
+.qr-scan-header{display:flex;align-items:center;justify-content:space-between;margin:10px 0 8px 0;font-size:0.86rem;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;opacity:0.88}
+div.qr-msg{position:relative;border-radius:12px;padding:13px 16px;margin-bottom:10px;border:1.5px solid rgba(148,163,184,0.35);border-left-width:7px;box-shadow:0 4px 14px rgba(15,23,42,0.12);transition:transform .12s ease}
+div.qr-msg.qr-hist-card{padding:10px 14px;margin-bottom:8px;border-left-width:6px;box-shadow:0 2px 8px rgba(15,23,42,0.08)}
+div.qr-msg.qr-puntual{border-left-color:#16A34A;background:rgba(22,163,74,0.13)}
+div.qr-msg.qr-tardanza{border-left-color:#EAB308;background:rgba(234,179,8,0.14)}
+div.qr-msg.qr-ultima{border-left-color:#F97316;background:rgba(249,115,22,0.16)}
+div.qr-msg.qr-derivado,div.qr-msg.qr-retenido,div.qr-msg.qr-bloqueado{border-left-color:#DC2626;background:rgba(220,38,38,0.15)}
+div.qr-msg.qr-refuerzo{border-left-color:#2563EB;background:rgba(37,99,235,0.14)}
+div.qr-msg.qr-info{border-left-color:#0284C7;background:rgba(2,132,199,0.12)}
+div.qr-msg.qr-error{border-left-color:#E11D48;background:rgba(225,29,72,0.13)}
+.qr-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;flex-wrap:wrap}
+.qr-badge{display:inline-block;padding:2px 9px;border-radius:6px;font-size:0.74rem;font-weight:800;letter-spacing:0.05em;color:#FFFFFF;background:#475569}
+.qr-puntual .qr-badge{background:#16A34A}
+.qr-tardanza .qr-badge{background:#CA8A04}
+.qr-ultima .qr-badge{background:#EA580C}
+.qr-derivado .qr-badge,.qr-retenido .qr-badge,.qr-bloqueado .qr-badge{background:#DC2626}
+.qr-refuerzo .qr-badge{background:#2563EB}
+.qr-info .qr-badge{background:#0284C7}
+.qr-error .qr-badge{background:#E11D48}
+.qr-hora{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.78rem;font-weight:700;opacity:0.78}
+.qr-evento{font-size:0.78rem;font-weight:700;opacity:0.85;margin-bottom:2px}
+.qr-nombre{font-size:1.12rem;font-weight:800;line-height:1.25;letter-spacing:-0.01em}
+.qr-hist-card .qr-nombre{font-size:1.0rem}
+.qr-texto{font-size:0.93rem;font-weight:600;margin-top:3px;opacity:0.95}
+.scan-ultimos-panel{margin-top:14px;padding:12px 14px 6px 14px;border-radius:14px;border:1.5px solid rgba(232,123,74,0.45);background:rgba(232,123,74,0.06)}
+.scan-ultimos{font-size:0.92rem;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;color:#E87B4A;margin-bottom:9px;display:flex;align-items:center;justify-content:space-between}
+.qr-countdown-box{margin:6px 0 8px 0;padding:8px 12px;border-radius:10px;background:rgba(148,163,184,0.12);border:1px solid rgba(148,163,184,0.32)}
+.qr-countdown-txt{font-size:0.86rem;font-weight:700;margin-bottom:5px;display:flex;justify-content:space-between;align-items:center}
+.qr-countdown-track{width:100%;height:7px;border-radius:999px;background:rgba(148,163,184,0.28);overflow:hidden}
+.qr-countdown-fill{height:100%;border-radius:999px;transition:width .35s linear}
+</style>"""
+def _auto_resolver_psico_si_expirado():
+    if not st.session_state.get("_psico_preguntar"): return False
+    ts_p = st.session_state.get("_psico_timestamp", 0)
+    if (time.time() - ts_p) < QR_PROMPT_TIMEOUT_SEC: return False
+    dni_p = st.session_state.get("_psico_dni")
+    if dni_p:
+        st.session_state["_ultimo_qr_scan"] = {"dni": dni_p, "ts": time.time()}
+        st.session_state["_psico_afirmativo"] = False
+        _procesar_escaneo(dni_p, resolviendo_psico=True)
+    else:
+        _clr_psico()
+        st.session_state["_qr_mensajes"] = [m for m in st.session_state.get("_qr_mensajes", []) if m.get("tipo") != "PREGUNTA_PSICO"]
+    return True
 def _procesar_escaneo(dni, resolviendo_psico=False):
     u = st.session_state.get("user")
     if not u: return
     if st.session_state.get("_psico_preguntar") and not resolviendo_psico:
-        if (time.time() - st.session_state.get("_psico_timestamp", 0)) > 60:
-            _clr_psico()
-            st.session_state["_qr_mensajes"] = [m for m in st.session_state.get("_qr_mensajes", []) if m.get("tipo") != "PREGUNTA_PSICO"]
+        if _auto_resolver_psico_si_expirado():
+            pass
         else:
-            st.session_state["_psico_timestamp"] = time.time()
             c = st.session_state.get("_qr_sonido_contador", 0) + 1; st.session_state["_qr_sonido_contador"] = c
             if dni == st.session_state.get("_psico_dni"):
                 st.toast("Cuestionario pendiente para este alumno. Responde Sí o No.", icon=":material/psychology:")
@@ -1070,12 +1132,13 @@ def _procesar_escaneo(dni, resolviendo_psico=False):
                 st.session_state["_qr_overlay_pendiente"] = {"kind": "error", "title": "PENDIENTE", "sub": "Responde cuestionario abajo", "nonce": c}
             return
     ok, tipo, msg, extra = registrar_entrada(dni, u, origen="qr")
+    if resolviendo_psico: _clr_psico()
     es_dup = (not ok and tipo == "ERROR" and ("ya registro" in msg or "ya tiene" in msg))
     sonido = "error" if tipo == "PREGUNTA_PSICO" else ("duplicado" if es_dup else ("error" if (not ok and tipo == "ERROR") else ("bloqueado" if tipo == "BLOQUEADO" else ("tardanza" if (ok and tipo == "TARDANZA") else ("puntual" if ok else "error")))))
     ov_kind, ov_title, ov_sub = _qr_overlay_info(ok, tipo, msg, extra, fallback_dni=dni)
     hist = [m for m in st.session_state.get("_qr_mensajes", []) if m.get("tipo") != "PREGUNTA_PSICO"]
-    hist.insert(0, {"dni": dni, "tipo": tipo, "mensaje": msg, "extra": extra, "ts": time.time()})
-    st.session_state["_qr_mensajes"] = hist[:3]
+    hist.insert(0, {"dni": dni, "tipo": tipo, "mensaje": msg, "extra": extra, "ts": time.time(), "hora": ahora().strftime("%H:%M:%S")})
+    st.session_state["_qr_mensajes"] = hist[:4]
     c = st.session_state.get("_qr_sonido_contador", 0) + 1; st.session_state["_qr_sonido_contador"] = c
     st.session_state["_qr_sonido_pendiente"] = {"kind": sonido, "nonce": c, "ts": time.time()}
     st.session_state["_qr_overlay_pendiente"] = {"kind": ov_kind, "title": ov_title, "sub": ov_sub, "nonce": c}
@@ -1084,6 +1147,37 @@ def _emitir_feedback_qr(kind, title="", sub="", ov_kind=None):
     if kind or ok_k:
         kj, okj, tj, sj = json.dumps(kind or ""), json.dumps(ok_k or ""), json.dumps(title or ""), json.dumps(sub or "")
         st.components.v1.html(f"<script>(function(){{try{{var p=window.parent||window;if({kj}){{if(typeof p.__qrFeedback==='function')p.__qrFeedback({kj});else if(typeof window.__qrFeedback==='function')window.__qrFeedback({kj});}}if({okj}){{if(typeof p.__qrOverlay==='function')p.__qrOverlay({okj},{tj},{sj});else if(typeof window.__qrOverlay==='function')window.__qrOverlay({okj},{tj},{sj});}}}}catch(e){{}}}})();</script>", height=0)
+def _qr_tiene_temporizador_activo():
+    ms = st.session_state.get("_qr_mensajes") or []
+    return bool(ms and ms[0].get("tipo") in ("PREGUNTA_PSICO", "BLOQUEADO"))
+def _render_qr_mensajes_bloque():
+    mensajes = [m for m in st.session_state.get("_qr_mensajes", []) if m.get("tipo") != "PREGUNTA_PSICO" or st.session_state.get("_psico_preguntar")][:4]
+    st.session_state["_qr_mensajes"] = mensajes
+    if not mensajes: return
+    ahora_ts = time.time()
+    m0 = mensajes[0]
+    if m0.get("tipo") in ("PREGUNTA_PSICO", "BLOQUEADO"):
+        elapsed = ahora_ts - m0.get("ts", ahora_ts)
+        restante = max(0, min(QR_PROMPT_TIMEOUT_SEC, int(QR_PROMPT_TIMEOUT_SEC - elapsed + 0.999)))
+        if elapsed >= QR_PROMPT_TIMEOUT_SEC or restante <= 0:
+            if m0.get("tipo") == "PREGUNTA_PSICO":
+                _auto_resolver_psico_si_expirado()
+            else:
+                st.session_state["_qr_mensajes"] = mensajes[1:]
+            st.rerun()
+    else:
+        restante = None
+    st.markdown(_QR_UI_CSS, unsafe_allow_html=True)
+    st.markdown('<div class="qr-scan-header"><span>Último escaneo</span></div>', unsafe_allow_html=True)
+    _render_mensaje_qr(m0, key_sfx="act", restante=restante)
+    hist = [m for m in mensajes[1:4] if m.get("tipo") not in ("PREGUNTA_PSICO", "BLOQUEADO")]
+    if hist:
+        st.markdown(f'<div class="scan-ultimos-panel"><div class="scan-ultimos"><span>Últimos escaneos</span><span>{len(hist)} reciente(s)</span></div>', unsafe_allow_html=True)
+        for idx, m in enumerate(hist): _render_mensaje_qr(m, key_sfx=f"h{idx}")
+        st.markdown('</div>', unsafe_allow_html=True)
+@st.fragment(run_every=1)
+def _frag_qr_mensajes_live():
+    _render_qr_mensajes_bloque()
 def escaner_qr_continuo(key="qr_scanner", scan_res=None, render_scanner=True):
     if render_scanner:
         sonido_ev = st.session_state.pop("_qr_sonido_pendiente", None)
@@ -1095,7 +1189,6 @@ def escaner_qr_continuo(key="qr_scanner", scan_res=None, render_scanner=True):
         dni, ult = str(result.qr_dni).strip(), st.session_state.get("_ultimo_qr_scan", {})
         if not (ult.get("dni") == dni and (time.time() - ult.get("ts", 0)) < 5.0):
             st.session_state["_ultimo_qr_scan"] = {"dni": dni, "ts": time.time()}; _procesar_escaneo(dni)
-            if st.session_state.get("_qr_mensajes", [{}])[0].get("tipo") == "BLOQUEADO": st.rerun()
             s_ev = st.session_state.pop("_qr_sonido_pendiente", None) or {}
             o_ev = st.session_state.pop("_qr_overlay_pendiente", None) or {}
             if s_ev or o_ev:
@@ -1105,47 +1198,58 @@ def escaner_qr_continuo(key="qr_scanner", scan_res=None, render_scanner=True):
         st.success(f"**{desbloq['nombre']}** desbloqueado con éxito. **Vuelve a escanear su QR**.")
         if st.button("OK, entendido", key="ok_desbloq_msg", type="secondary", width='stretch'):
             st.session_state.pop("_qr_desbloqueo_exitoso", None); st.session_state["_qr_mount_id"] = st.session_state.get("_qr_mount_id", 0) + 1; st.rerun()
-    mensajes = [m for m in st.session_state.get("_qr_mensajes", []) if m.get("tipo") != "PREGUNTA_PSICO" or st.session_state.get("_psico_preguntar")][:3]
-    st.session_state["_qr_mensajes"] = mensajes
-    if mensajes:
-        if mensajes[0].get("tipo") == "PREGUNTA_PSICO" or (time.time() - mensajes[0].get("ts", 0)) < 8:
-            _render_mensaje_qr(mensajes[0], key_sfx="act")
-        hist = [m for m in mensajes[1:3] if m.get("tipo") != "PREGUNTA_PSICO"]
-        if hist:
-            st.markdown('<div class="scan-ultimos">Últimos escaneos</div>', unsafe_allow_html=True)
-            for idx, m in enumerate(hist): _render_mensaje_qr(m, key_sfx=f"h{idx}")
+    if _qr_tiene_temporizador_activo():
+        _frag_qr_mensajes_live()
+    else:
+        _render_qr_mensajes_bloque()
     ult_scan = st.session_state.get("_ultimo_qr_scan", {})
     if ult_scan and (time.time() - ult_scan.get("ts", 0)) > 10: st.session_state.pop("_ultimo_qr_scan", None)
-def _render_mensaje_qr(msg, key_sfx="act"):
+def _render_countdown_banner(restante, nota, color="#EAB308"):
+    pct = max(0, min(100, int((restante / QR_PROMPT_TIMEOUT_SEC) * 100)))
+    st.markdown(f'<div class="qr-countdown-box"><div class="qr-countdown-txt"><span>{_esc(nota)}</span><span>⏱️ {int(restante)}s</span></div><div class="qr-countdown-track"><div class="qr-countdown-fill" style="width:{pct}%;background:{color};"></div></div></div>', unsafe_allow_html=True)
+def _render_mensaje_qr(msg, key_sfx="act", restante=None):
     tipo, mensaje, extra = msg["tipo"], msg["mensaje"], msg.get("extra") or {}
     alumno = extra.get("alumno") or {}; ev, dni = extra.get("evento_nombre"), alumno.get("dni")
     nom_al = _nombre_completo(alumno) if alumno else ""
+    hora_s = msg.get("hora") or ""
     if tipo == "PREGUNTA_PSICO":
-        st.warning(f"El alumno **{nom_al}** está llegando después de las 8:00 AM."); st.info("¿Este alumno viene de cita psicológica?"); c1, c2 = st.columns(2)
-        for col, lbl, val, kf, kw in [(c1, "Sí, es de psicología", True, f"psico_si_{dni}_{key_sfx}", {"type": "primary"}), (c2, "No, marcar tardanza", False, f"psico_no_{dni}_{key_sfx}", {})]:
-            if col.button(lbl, width='stretch', key=kf, **kw):
-                st.session_state["_ultimo_qr_scan"] = {"dni": dni, "ts": time.time()}
-                st.session_state["_psico_preguntar"], st.session_state["_psico_dni"], st.session_state["_psico_afirmativo"] = True, dni, val
-                _procesar_escaneo(dni, resolviendo_psico=True); st.rerun()
+        st.warning(f"El alumno **{nom_al}** está llegando después de las 8:00 AM."); st.info("¿Este alumno viene de cita psicológica?")
+        if restante is not None and key_sfx == "act":
+            _render_countdown_banner(restante, "Se marcará tardanza y se cerrará solo en", color="#F59E0B")
+        if key_sfx == "act":
+            c1, c2 = st.columns(2)
+            for col, lbl, val, kf, kw in [(c1, "Sí, es de psicología", True, f"psico_si_{dni}_{key_sfx}", {"type": "primary"}), (c2, "No, marcar tardanza", False, f"psico_no_{dni}_{key_sfx}", {})]:
+                if col.button(lbl, width='stretch', key=kf, **kw):
+                    st.session_state["_ultimo_qr_scan"] = {"dni": dni, "ts": time.time()}
+                    st.session_state["_psico_preguntar"], st.session_state["_psico_dni"], st.session_state["_psico_afirmativo"] = True, dni, val
+                    _procesar_escaneo(dni, resolviendo_psico=True); st.rerun()
         return
     clase = {"PUNTUAL": "qr-puntual", "TARDANZA": "qr-tardanza", "REFORZAMIENTO": "qr-refuerzo", "BLOQUEADO": "qr-bloqueado", "INFO": "qr-info", "ERROR": "qr-error"}.get(tipo, "qr-error")
+    badge_txt = {"PUNTUAL": "PUNTUAL", "TARDANZA": f"TARDANZA {extra.get('numero')}ª" if extra.get("numero") else "TARDANZA", "REFORZAMIENTO": "REFORZAMIENTO", "BLOQUEADO": "SUSPENDIDO" if extra.get("es_sancion_disciplinaria") else "BLOQUEADO", "INFO": "INFO", "ERROR": "AVISO"}.get(tipo, tipo)
     if tipo == "TARDANZA":
         if extra.get("accion") == ACC_DERIVADO: mensaje += " -> Derivar a Direccion"; clase = "qr-derivado"
-        if extra.get("alcanzo_limite"): clase = "qr-retenido"
-        elif extra.get("ultima_oportunidad"): clase = "qr-ultima"
-    st.markdown(f'<div class="qr-msg {clase}">' + (f'<div class="qr-evento">Evento: {_esc(ev)}</div>' if ev else '') + (f'<div class="qr-nombre">{_esc(nom_al)}</div>' if alumno else '') + f'<div class="qr-texto">{_esc(mensaje)}</div></div>', unsafe_allow_html=True)
-    _render_alertas_toe(extra.get("alerta_toe") or [])
-    if tipo == "BLOQUEADO" and alumno and alumno.get("id"):
+        if extra.get("alcanzo_limite"): clase = "qr-retenido"; badge_txt = "ÚLTIMA (MAÑANA BLOQUEADO)"
+        elif extra.get("ultima_oportunidad"): clase = "qr-ultima"; badge_txt = f"TARDANZA {extra.get('numero')}ª · ÚLTIMA OPORT."
+    hist_cls = " qr-hist-card" if key_sfx != "act" else ""
+    hora_html = f'<span class="qr-hora">{_esc(hora_s)}</span>' if hora_s else ""
+    st.markdown(f'<div class="qr-msg {clase}{hist_cls}"><div class="qr-card-top"><span class="qr-badge">{_esc(badge_txt)}</span>{hora_html}</div>' + (f'<div class="qr-evento">Evento: {_esc(ev)}</div>' if ev else '') + (f'<div class="qr-nombre">{_esc(nom_al)}</div>' if alumno else '') + f'<div class="qr-texto">{_esc(mensaje)}</div></div>', unsafe_allow_html=True)
+    if key_sfx == "act": _render_alertas_toe(extra.get("alerta_toe") or [])
+    if key_sfx == "act" and tipo == "BLOQUEADO" and alumno and alumno.get("id"):
         aid = alumno["id"]
         if extra.get("es_sancion_disciplinaria"):
             sanc = extra.get("sancion") or {}
             st.error(f"Medida disciplinaria vigente ({sanc.get('tipo', 'Sancion')}): {sanc.get('motivo', '')}. Retener y derivar a Direccion.", icon=":material/block:")
+            if restante is not None:
+                _render_countdown_banner(restante, "Este aviso desaparecerá automáticamente en", color="#EF4444")
             if st.session_state["user"]["rol"] in ("Admin", "Direccion") and sanc.get("id"):
                 if st.button("Levantar sancion desde Direccion", key=f"desbloq_sanc_{aid}_{key_sfx}", type="primary", width='stretch'):
                     levantar_suspension(sanc["id"], st.session_state["user"], "Levantamiento desde control de puerta por Direccion")
                     st.session_state["_qr_desbloqueo_exitoso"] = {"dni": dni, "nombre": nom_al}; st.session_state.pop("_qr_mensajes", None); st.rerun()
         else:
-            st.warning("¿Deseas desbloquear a este estudiante ahora?"); c1, c2 = st.columns(2)
+            st.warning("¿Deseas desbloquear a este estudiante ahora?")
+            if restante is not None:
+                _render_countdown_banner(restante, "Si no respondes, quedará bloqueado y desaparecerá en", color="#EF4444")
+            c1, c2 = st.columns(2)
             if c1.button("Si, desbloquear", key=f"desbloq_si_{aid}_{key_sfx}", type="primary", width='stretch'):
                 liberar_bloqueo(aid, st.session_state["user"], "Desbloqueo inmediato desde escaneo QR")
                 st.session_state["_qr_desbloqueo_exitoso"] = {"dni": dni, "nombre": nom_al}; st.session_state.pop("_qr_mensajes", None); st.rerun()
@@ -2286,9 +2390,7 @@ def vista_alumnos():
     with t1: _frag_listar_alumnos()
     with t2: _frag_crear_alumno()
     with t3: _frag_editar_alumno()
-def vista_grados_secciones():
-    if not _req_rol("Admin"): return
-    _hud("Grados y Secciones", "Distribución de matrícula activa por grado y turno", icon="grid_view", badge="ESTRUCTURA")
+def _contenido_grados_secciones():
     df = leer_df("SELECT g.nombre AS Grado,s.nombre AS Seccion,t.nombre AS Turno,(SELECT COUNT(*) FROM alumnos a WHERE a.seccion_id=s.id AND a.activo=1) AS Alumnos FROM secciones s JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id ORDER BY t.nombre,g.nombre,s.nombre")
     if df.empty: st.info("No hay secciones creadas todavía.", icon=":material/info:"); return
     _kpis([("Total Secciones", len(df)), ("Total Matriculados", int(df["Alumnos"].sum())), ("Grados Activos", int(df["Grado"].nunique()))])
@@ -2304,6 +2406,10 @@ def vista_grados_secciones():
                 if df_t.empty: continue
                 st.markdown(f"**Turno {turno}**"); df_m = df_t[["Seccion", "Alumnos"]].copy(); df_m.columns = ["Sección", "Cantidad de Alumnos"]
                 st.dataframe(df_m.sort_values("Sección"), use_container_width=True, hide_index=True)
+def vista_grados_secciones():
+    if not _req_rol("Admin"): return
+    _hud("Grados y Secciones", "Distribución de matrícula activa por grado y turno", icon="grid_view", badge="ESTRUCTURA")
+    _contenido_grados_secciones()
 def vista_carnets():
     if not _req_rol("Admin", "Direccion"): return
     _hud("Generador de Carnets QR", "Emisión individual, por aula o selección personalizada", icon="badge", badge="FOTOCONTRATO")
@@ -2387,9 +2493,16 @@ def _frag_ventanas_editor():
                         _clear_caches(); auditar(st.session_state["user"]["usuario"], f"Edito ventana id={v['id']}")
                         _frag_ok_rerun(True, "Ventana actualizada.", key="_vent_aviso")
 def vista_ventanas():
-    if not _req_rol("Admin"): return
-    _hud("Ventanas Horarias", "Calibración de apertura, tolerancia puntual y cierre", icon="schedule", badge="HORARIOS")
-    _frag_ventanas_editor()
+    if not (usuario := _req_rol("Admin", "Direccion")): return
+    if usuario["rol"] == "Admin":
+        _hud("Ventanas, Días Especiales y Grados", "Calibración horaria, calendario institucional y estructura de secciones", icon="schedule", badge="CONFIGURACIÓN")
+        t_hor, t_dias, t_grad = st.tabs([":material/schedule: Horarios", ":material/event: Días especiales", ":material/grid_view: Grados y Secciones"])
+        with t_hor: _frag_ventanas_editor()
+        with t_dias: _contenido_dias_especiales(usuario)
+        with t_grad: _contenido_grados_secciones()
+    else:
+        _hud("Días Especiales y Feriados", "Calendario de eventos institucionales y días no laborables", icon="event", badge="CALENDARIO")
+        _contenido_dias_especiales(usuario)
 def puede_gestionar_usuario(usuario_actual, id_objetivo):
     if not _es_rol(usuario_actual, "Admin"): return False, "Sin permisos."
     obj = _cur_one("SELECT id,rol,es_principal,usuario FROM usuarios WHERE id=?", (id_objetivo,))
@@ -2515,14 +2628,16 @@ def _frag_usuarios_mantenimiento():
         st.success("El sistema está operativo.", icon=":material/check_circle:"); msg = st.text_input("Mensaje para mostrar (opcional)", key="mant_msg")
         if confirmar_accion("mant_on", "Activar mantenimiento", "¿Activar mantenimiento?", icon=":material/engineering:"):
             activar_mantenimiento(usuario, msg); _frag_ok_rerun(True, "Mantenimiento activado.", key="_aviso_usr_mant")
-def vista_usuarios():
-    if not _req_rol("Admin"): return
-    _hud("Gestión de Usuarios y Accesos", "Cuentas del personal, asignación de aulas y modo servicio", icon="admin_panel_settings", badge="SEGURIDAD")
+def _contenido_usuarios(usuario):
     t1, t2, t3, t4 = st.tabs([":material/group: Usuarios", ":material/person_add: Crear", ":material/assignment_ind: Asignar secciones", ":material/engineering: Mantenimiento"])
     with t1: _frag_usuarios_botones()
     with t2: _frag_usuarios_crear()
     with t3: _frag_usuarios_asignar()
     with t4: _frag_usuarios_mantenimiento()
+def vista_usuarios():
+    if not (usuario := _req_rol("Admin")): return
+    _hud("Gestión de Usuarios y Accesos", "Cuentas del personal, asignación de aulas y modo servicio", icon="admin_panel_settings", badge="SEGURIDAD")
+    _contenido_usuarios(usuario)
 def _frag_importar_excel():
     st.subheader("Cargar alumnos al periodo", icon=":material/upload_file:"); st.info("Columnas: DNI, Nombres, Apellido Paterno, Apellido Materno, Grado, Sección, Turno, Apoderado, Teléfono.", icon=":material/info:"); st.caption("Si un DNI ya existe, se reactiva y actualiza.")
     arch = st.file_uploader("Sube el Excel", type=["xlsx", "xls"], key="import_excel_periodo")
@@ -2608,13 +2723,15 @@ def _frag_auditoria_cierre(usuario):
     dfc, dfp = listar_cierres_anuales(), listar_periodos_cerrados()
     if not dfc.empty: st.markdown("**Cierres anteriores:**"); st.dataframe(dfc, use_container_width=True, hide_index=True)
     if not dfp.empty: st.markdown("**Periodos cerrados:**"); st.dataframe(dfp, use_container_width=True, hide_index=True)
-def vista_auditoria():
-    if not (usuario := _req_rol("Admin")): return
-    _hud("Auditoría y Periodos", "Trazabilidad del sistema, matrícula anual y cierre de año", icon="policy", badge="AUDITORÍA")
+def _contenido_auditoria(usuario):
     t1, t2, t3 = st.tabs([":material/history: Registros", ":material/date_range: Periodos", ":material/lock_reset: Cierre de año"])
     with t1: _frag_auditoria_logs()
     with t2: _frag_auditoria_periodos(usuario)
     with t3: _frag_auditoria_cierre(usuario)
+def vista_auditoria():
+    if not (usuario := _req_rol("Admin")): return
+    _hud("Auditoría y Periodos", "Trazabilidad del sistema, matrícula anual y cierre de año", icon="policy", badge="AUDITORÍA")
+    _contenido_auditoria(usuario)
 @st.fragment
 def _frag_dias_crear(usuario):
     _render_flash("_dia_crear_aviso", banner=True)
@@ -2668,12 +2785,14 @@ def _frag_dias_listar(usuario):
         if confirmar_accion("del_dia", "Eliminar día especial", "¿Eliminar este día especial?", icon=":material/delete:"):
             escribir("DELETE FROM dias_especiales WHERE id=?", (ops[sel],)); _clear_caches(); auditar(usuario["usuario"], f"Elimino dia especial id={ops[sel]}")
             _frag_ok_rerun(True, "Día especial eliminado.", key="_dia_list_aviso")
-def vista_dias_especiales():
-    if not (usuario := _req_rol("Admin", "Direccion")): return
-    _hud("Días Especiales y Feriados", "Calendario de eventos institucionales y días no laborables", icon="event", badge="CALENDARIO")
+def _contenido_dias_especiales(usuario):
     t1, t2 = st.tabs([":material/add_circle: Crear", ":material/event_note: Listar / Eliminar"])
     with t1: _frag_dias_crear(usuario)
     with t2: _frag_dias_listar(usuario)
+def vista_dias_especiales():
+    if not (usuario := _req_rol("Admin", "Direccion")): return
+    _hud("Días Especiales y Feriados", "Calendario de eventos institucionales y días no laborables", icon="event", badge="CALENDARIO")
+    _contenido_dias_especiales(usuario)
 def _frag_justificacion_previa(usuario):
     st.subheader("Justificación previa", icon=":material/fact_check:"); t1, t2 = st.tabs([":material/history: Historial global", ":material/add_circle: Registrar"])
     with t1: _render_historial_global_jp(usuario)
@@ -2783,9 +2902,7 @@ def _bk_tiene_clave():
 def _bk_log(archivo, msg):
     limpio = re.sub(r"[\r\n]+", " ", str(msg))
     with open(archivo, "a", encoding="utf-8") as f: f.write(limpio + "\n")
-def vista_backup():
-    if not (usuario := _req_rol("Admin")): return
-    _hud("Backup y Respaldo R2", "Sincronización en la nube, descarga local y restauración", icon="cloud_sync", badge="RESPALDO")
+def _contenido_backup(usuario):
     archivo_log = "historial_backups.txt"
     with st.expander("Historial de resguardos automáticos (09:00 AM y 03:00 PM)", expanded=True, icon=":material/history:"):
         if os.path.exists(archivo_log):
@@ -2855,6 +2972,10 @@ def vista_backup():
                 if bor == -1: st.error("Error al limpiar backups.", icon=":material/error:")
                 elif bor == 0: st.info("No hay backups tan antiguos para borrar.", icon=":material/info:")
                 else: _flash(f"Limpieza exitosa: {bor} backups eliminados.", "success", ":material/check_circle:"); st.rerun()
+def vista_backup():
+    if not (usuario := _req_rol("Admin")): return
+    _hud("Backup y Respaldo R2", "Sincronización en la nube, descarga local y restauración", icon="cloud_sync", badge="RESPALDO")
+    _contenido_backup(usuario)
 def filtros_grado_seccion_nombre(clave, placeholder="Buscar"):
     c1, c2, c3 = st.columns([2, 2, 3]); g = c1.selectbox("Grado", [{"id": None, "nombre": "Todos"}] + listar_grados(), format_func=lambda x: x["nombre"], key=clave + "_g")
     secs = ([{"id": None, "nombre": "Todas"}] + secciones_por_grado(g["id"])) if (g and g["id"]) else [{"id": None, "nombre": "Todas"}]
@@ -3017,9 +3138,9 @@ def vista_incidencias():
         for reg, ic in [("3 faltas leves -> Escala automáticamente a Falta Grave por reincidencia (Num. 7.3.1.b) + Suspensión temporal de 3 días hábiles (Num. 8.3.2.a).", ":material/trending_up:"), ("1 falta grave -> Suspensión temporal automática de 3 días hábiles (Num. 8.3.2.a) + Alerta a Dirección (plazo 24h - Num. 8.2) + Citación formal al apoderado (Num. 9.1.b).", ":material/report:"), ("3 faltas graves -> Escala automáticamente a Falta Muy Grave por reiteración.", ":material/priority_high:"), ("2 suspensiones en el año -> Activa automáticamente Matrícula Condicional (Num. 8.3.2.b).", ":material/assignment_late:"), ("3 suspensiones en el año o falta muy grave -> Habilita Separación Definitiva por Dirección con comunicación a familia/UGEL (Num. 8.3.2.c) y Reconsideración (3 días presentar / 5 días resolver - Num. 9.2).", ":material/policy:")]: st.info(reg, icon=ic)
         st.warning("Numeral 10.4: Prohibido impedir el ingreso físico por tardanzas, inasistencias o presentación personal (solo retener para registro/orientación sin negar alimentación, baño o descanso).", icon=":material/shield:")
 def obtener_opciones_por_rol(usuario):
-    return {"Admin": ["Puerta", "Incidencias TOE", "Bloqueados", "Panel Direccion", "Reportes", "Alumnos", "Grados y Secciones", "Carnets", "Dias especiales", "Ventanas", "Justificaciones y Permisos", "Mantenimiento Datos", "Usuarios", "Backup", "Auditoria", "Mi cuenta"], "Direccion": ["Panel Direccion", "Incidencias TOE", "Bloqueados", "Reportes", "Alumnos", "Carnets", "Dias especiales", "Justificaciones y Permisos", "Mi cuenta"], "Auxiliar": ["Puerta", "Incidencias TOE", "Bloqueados", "Justificaciones y Permisos", "Reportes", "Mi cuenta"]}.get(usuario["rol"], ["Mi cuenta"])
-RUTAS = {"Puerta": vista_puerta, "Incidencias TOE": vista_incidencias, "Bloqueados": vista_bloqueados, "Panel Direccion": vista_panel_direccion, "Reportes": vista_reportes, "Alumnos": vista_alumnos, "Grados y Secciones": vista_grados_secciones, "Carnets": vista_carnets, "Dias especiales": vista_dias_especiales, "Ventanas": vista_ventanas, "Usuarios": vista_usuarios, "Backup": vista_backup, "Auditoria": vista_auditoria, "Mi cuenta": vista_mi_cuenta, "Justificaciones y Permisos": vista_justificaciones_permisos, "Mantenimiento Datos": vista_mantenimiento_datos}
-_ICONOS_RUTA = {"Puerta": ":material/qr_code_scanner:", "Incidencias TOE": ":material/gavel:", "Bloqueados": ":material/block:", "Panel Direccion": ":material/monitoring:", "Reportes": ":material/assessment:", "Alumnos": ":material/school:", "Grados y Secciones": ":material/grid_view:", "Carnets": ":material/badge:", "Dias especiales": ":material/event:", "Ventanas": ":material/schedule:", "Justificaciones y Permisos": ":material/event_available:", "Mantenimiento Datos": ":material/build:", "Usuarios": ":material/admin_panel_settings:", "Backup": ":material/cloud_sync:", "Auditoria": ":material/policy:", "Mi cuenta": ":material/account_circle:"}
+    return {"Admin": ["Puerta", "Incidencias TOE", "Bloqueados", "Panel Direccion", "Reportes", "Alumnos", "Carnets", "Ventanas", "Justificaciones y Permisos", "Mantenimiento Datos", "Mi cuenta"], "Direccion": ["Panel Direccion", "Incidencias TOE", "Bloqueados", "Reportes", "Alumnos", "Carnets", "Ventanas", "Justificaciones y Permisos", "Mi cuenta"], "Auxiliar": ["Puerta", "Incidencias TOE", "Bloqueados", "Justificaciones y Permisos", "Reportes", "Mi cuenta"]}.get(usuario["rol"], ["Mi cuenta"])
+RUTAS = {"Puerta": vista_puerta, "Incidencias TOE": vista_incidencias, "Bloqueados": vista_bloqueados, "Panel Direccion": vista_panel_direccion, "Reportes": vista_reportes, "Alumnos": vista_alumnos, "Carnets": vista_carnets, "Ventanas": vista_ventanas, "Mi cuenta": vista_mi_cuenta, "Justificaciones y Permisos": vista_justificaciones_permisos, "Mantenimiento Datos": vista_mantenimiento_datos}
+_ICONOS_RUTA = {"Puerta": ":material/qr_code_scanner:", "Incidencias TOE": ":material/gavel:", "Bloqueados": ":material/block:", "Panel Direccion": ":material/monitoring:", "Reportes": ":material/assessment:", "Alumnos": ":material/school:", "Carnets": ":material/badge:", "Ventanas": ":material/schedule:", "Justificaciones y Permisos": ":material/event_available:", "Mantenimiento Datos": ":material/build:", "Mi cuenta": ":material/account_circle:"}
 def vista_inicio(usuario):
     _hud(f"Bienvenido, {usuario['nombres']}", "Terminal de Control Escolar · Selecciona un módulo operativo", icon="rocket_launch", badge=usuario["rol"].upper())
     ops = [op for op in obtener_opciones_por_rol(usuario) if op not in ("Inicio", "Mi cuenta")]
@@ -3040,7 +3161,7 @@ def _enrutar(op, usuario):
     if not v: st.warning("Vista no disponible.", icon=":material/warning:"); return
     if op not in obtener_opciones_por_rol(usuario): st.error("Sin permisos.", icon=":material/lock:"); auditar(usuario["usuario"], "Intento acceso no autorizado a " + op); return
     if op != "Reportes": st.session_state.pop("_rep_iniciado", None)
-    if op != "Backup": st.session_state.pop("_bk_unlock", None)
+    if op != "Mantenimiento Datos": st.session_state.pop("_bk_unlock", None)
     if op != "Puerta": st.session_state.pop("_qr_sonido_pendiente", None); st.session_state.pop("_ultimo_modo", None)
     op_ant = st.session_state.get("_menu_anterior")
     if op_ant and op_ant != op:
@@ -3097,7 +3218,7 @@ def main():
         if sistema_bloqueado():
             _render_flash("_flash_aviso", banner=True)
             st.warning("El sistema no está configurado. No hay periodo activo con alumnos cargados.", icon=":material/warning:")
-            if st.session_state["user"]["rol"] == "Admin": st.info("Ve a Auditoría -> Periodos para crear un periodo y subir el Excel de alumnos.", icon=":material/info:"); st.session_state["menu"] = "Auditoria"; _enrutar("Auditoria", st.session_state["user"])
+            if st.session_state["user"]["rol"] == "Admin": st.info("Ve a Mantenimiento Datos -> Auditoría y Periodos -> Periodos para crear un periodo y subir el Excel de alumnos.", icon=":material/info:"); st.session_state["menu"] = "Mantenimiento Datos"; _enrutar("Mantenimiento Datos", st.session_state["user"])
             else: st.info("Contacta al Administrador.", icon=":material/info:")
             return
         op = menu_lateral()
