@@ -1,7 +1,7 @@
 import streamlit as st
 
 QR_SCANNER_COMPONENT = st.components.v2.component(
-    name="mi_qr_scanner_v20",
+    name="mi_qr_scanner_v21",
     isolate_styles=False,
     html="""
     <div id="qr-wrapper">
@@ -16,14 +16,14 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
     css="""
     #qr-wrapper {
         width: 100%;
-        max-width: 460px;
+        max-width: 480px;
         margin: 0 auto;
     }
 
     #qr-wrapper .qr-stage {
         position: relative;
         width: 100%;
-        height: 360px;
+        height: 410px;
         border-radius: 12px;
         overflow: hidden;
         border: 3px solid #E65100;
@@ -94,8 +94,8 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
 
     #qr-wrapper .qr-reader-box {
         width: 100%;
-        height: 360px;
-        min-height: 360px;
+        height: 410px;
+        min-height: 410px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -118,8 +118,8 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
         display: flex;
         flex-direction: column;
         justify-content: flex-end;
-        gap: 4px;
-        max-height: 44%;
+        gap: 6px;
+        max-height: 48%;
         overflow: hidden;
         pointer-events: none;
     }
@@ -127,18 +127,18 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
     #qr-wrapper .qr-chat-line {
         display: flex;
         align-items: center;
-        gap: 6px;
-        padding: 4px 8px;
-        border-radius: 7px;
-        background: rgba(10, 14, 23, 0.68);
-        backdrop-filter: blur(4px);
-        -webkit-backdrop-filter: blur(4px);
-        border-left: 3.5px solid #94A3B8;
+        gap: 7px;
+        padding: 6px 10px;
+        border-radius: 8px;
+        background: rgba(10, 14, 23, 0.76);
+        backdrop-filter: blur(5px);
+        -webkit-backdrop-filter: blur(5px);
+        border-left: 4px solid #94A3B8;
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-        font-size: 11.5px;
-        line-height: 1.25;
+        font-size: 13px;
+        line-height: 1.3;
         color: #F8FAFC;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
         max-width: 100%;
         white-space: nowrap;
         overflow: hidden;
@@ -147,15 +147,15 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
 
     #qr-wrapper .qr-chat-time {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 10px;
-        color: #94A3B8;
+        font-size: 11.5px;
+        color: #CBD5E1;
         flex-shrink: 0;
     }
 
     #qr-wrapper .qr-chat-tag {
-        padding: 1px 5px;
-        border-radius: 4px;
-        font-size: 10px;
+        padding: 2px 7px;
+        border-radius: 5px;
+        font-size: 11px;
         font-weight: 800;
         letter-spacing: 0.03em;
         color: #FFFFFF;
@@ -163,8 +163,9 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
     }
 
     #qr-wrapper .qr-chat-txt {
-        font-weight: 600;
-        color: #F1F5F9;
+        font-size: 13px;
+        font-weight: 700;
+        color: #F8FAFC;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -656,11 +657,22 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
                 }
                 await ensureHtml5QrcodeLoaded();
                 if (state.destroyed) return;
-                const sc = new window.Html5Qrcode(readerId, { verbose: false });
+                const scOpts = {
+                    verbose: false,
+                    experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+                };
+                if (window.Html5QrcodeSupportedFormats && window.Html5QrcodeSupportedFormats.QR_CODE !== undefined) {
+                    scOpts.formatsToSupport = [window.Html5QrcodeSupportedFormats.QR_CODE];
+                }
+                const sc = new window.Html5Qrcode(readerId, scOpts);
                 state.scanner = sc;
                 const cfg = {
-                    fps: 12,
-                    qrbox: { width: 220, height: 220 },
+                    fps: 20,
+                    qrbox: (vw, vh) => {
+                        const edge = Math.floor(Math.min(vw, vh) * 0.72);
+                        const sz = Math.max(190, Math.min(280, edge));
+                        return { width: sz, height: sz };
+                    },
                     aspectRatio: 1.0,
                     disableFlip: false,
                 };
@@ -696,7 +708,7 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
         state.initTimer = setTimeout(() => {
             state.initTimer = null;
             startScanner();
-        }, 80);
+        }, 30);
 
         return teardown;
     }
