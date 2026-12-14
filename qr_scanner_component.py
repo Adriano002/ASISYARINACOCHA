@@ -130,9 +130,7 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
         gap: 7px;
         padding: 7px 10px;
         border-radius: 8px;
-        background: rgba(10, 14, 23, 0.84);
-        backdrop-filter: blur(5px);
-        -webkit-backdrop-filter: blur(5px);
+        background: rgba(10, 14, 23, 0.90);
         border-left: 4px solid #94A3B8;
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         font-size: 13px;
