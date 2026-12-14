@@ -128,21 +128,18 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
         display: flex;
         align-items: center;
         gap: 7px;
-        padding: 6px 10px;
+        padding: 7px 10px;
         border-radius: 8px;
-        background: rgba(10, 14, 23, 0.76);
+        background: rgba(10, 14, 23, 0.84);
         backdrop-filter: blur(5px);
         -webkit-backdrop-filter: blur(5px);
         border-left: 4px solid #94A3B8;
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         font-size: 13px;
-        line-height: 1.3;
+        line-height: 1.25;
         color: #F8FAFC;
-        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
         max-width: 100%;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
     }
 
     #qr-wrapper .qr-chat-time {
@@ -166,9 +163,8 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
         font-size: 13px;
         font-weight: 700;
         color: #F8FAFC;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        line-height: 1.25;
+        word-break: break-word;
     }
 
     #qr-wrapper .qr-status {
@@ -480,19 +476,16 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
         function renderChatOverlay() {
             if (state.destroyed || !hudEl) return;
             const now = Date.now();
-            const items = (window.__qrChatItems || []).filter((it) => (now - it.ts) < 12000).slice(-4);
+            const items = (window.__qrChatItems || []).filter((it) => (now - it.ts) < 12000).slice(-1);
             window.__qrChatItems = items;
             if (!items.length) {
                 hudEl.innerHTML = '';
                 return;
             }
-            const len = items.length;
-            hudEl.innerHTML = items.map((it, idx) => {
-                const op = idx === len - 1 ? 1 : Math.max(0.55, 1 - (len - 1 - idx) * 0.16);
-                const tHtml = it.hora ? `<span class="qr-chat-time">${escapeHudHtml(it.hora)}</span>` : '';
-                const sHtml = it.sub ? `<span class="qr-chat-txt">${escapeHudHtml(it.sub)}</span>` : '';
-                return `<div class="qr-chat-line" style="border-left-color:${it.color};opacity:${op};">${tHtml}<span class="qr-chat-tag" style="background:${it.tagBg};">${escapeHudHtml(it.title)}</span>${sHtml}</div>`;
-            }).join('');
+            const it = items[0];
+            const tHtml = it.hora ? `<span class="qr-chat-time">${escapeHudHtml(it.hora)}</span>` : '';
+            const sHtml = it.sub ? `<span class="qr-chat-txt">${escapeHudHtml(it.sub)}</span>` : '';
+            hudEl.innerHTML = `<div class="qr-chat-line" style="border-left-color:${it.color};opacity:1;">${tHtml}<span class="qr-chat-tag" style="background:${it.tagBg};">${escapeHudHtml(it.title)}</span>${sHtml}</div>`;
         }
 
         function showOverlay(kind, title, sub, hora, nonce) {
@@ -504,7 +497,7 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
             const tagBg = (k === 'puntual') ? '#16A34A' : (k === 'reforzamiento' ? '#2563EB' : (k === 'tardanza' || k === 'psico' ? '#CA8A04' : (k === 'duplicado' ? '#EA580C' : '#DC2626')));
             const nowD = new Date();
             const horaStr = hora || (String(nowD.getHours()).padStart(2, '0') + ':' + String(nowD.getMinutes()).padStart(2, '0'));
-            window.__qrChatItems = (window.__qrChatItems || []).concat([{
+            window.__qrChatItems = [{
                 kind: k,
                 title: spec.title,
                 sub: spec.sub,
@@ -512,7 +505,7 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
                 color: spec.color,
                 tagBg,
                 ts: Date.now()
-            }]).slice(-4);
+            }];
             renderChatOverlay();
             if (state.chatPruneTimer) clearTimeout(state.chatPruneTimer);
             state.chatPruneTimer = setTimeout(() => {
@@ -580,6 +573,7 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
                 window.__qrActiveEl = null;
                 window.__qrActiveCleanup = null;
                 window.__qrOverlayActiveFn = null;
+                window.__qrChatItems = [];
             }
         }
 
@@ -627,6 +621,8 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
             }
             state.lastDni = dni;
             state.lastTs = now;
+            window.__qrChatItems = [];
+            renderChatOverlay();
             setStatus('QR detectado: ' + dni);
             if (state.statusTimer) clearTimeout(state.statusTimer);
             state.statusTimer = setTimeout(() => {
