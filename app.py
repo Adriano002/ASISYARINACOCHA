@@ -3221,7 +3221,7 @@ def _preparar_pwa_toeceyarina(mtime_key=0.0):
         log.warning(f"No se pudo preparar iconos PWA desde escudo.png: {e}")
         return None
 def _inyectar_meta_pwa():
-    if st.session_state.get("_pwa_meta_ok"): return
+    if st.session_state.get("puerta_qr_unico") and st.session_state.get("_pwa_meta_ok"): return
     esc_p = _ruta_escudo()
     if not esc_p: return
     info = _preparar_pwa_toeceyarina(esc_p.stat().st_mtime)
@@ -3229,54 +3229,64 @@ def _inyectar_meta_pwa():
     st.session_state["_pwa_meta_ok"] = True
     aj, ij, mj = json.dumps(info["apple"]), json.dumps(info["icon192"]), json.dumps(info["manifest_fallback"])
     st.components.v1.html(f"""<script>(function(){{try{{
-var p=window.parent||window,d=p.document||document,h=d.head||d.getElementsByTagName('head')[0];
-if(!h)return;
 var appleHref={aj},iconHref={ij},manFb={mj};
-function upLink(rel,attrs){{
-  var q=h.querySelectorAll('link[rel="'+rel+'"][data-ty-pwa="1"]');
-  var el=q.length?q[0]:d.createElement('link');
-  el.setAttribute('rel',rel);el.setAttribute('data-ty-pwa','1');
-  Object.keys(attrs).forEach(function(k){{el.setAttribute(k,attrs[k]);}});
-  if(!el.parentNode)h.appendChild(el);
-}}
-function upMeta(name,content){{
-  var el=h.querySelector('meta[name="'+name+'"]');
-  if(!el){{el=d.createElement('meta');el.setAttribute('name',name);h.appendChild(el);}}
-  el.setAttribute('content',content);
-}}
-function stripCrowns(){{
-  var ls=h.querySelectorAll('link[rel*="icon"],link[rel="apple-touch-icon"],link[rel="manifest"]');
-  for(var i=0;i<ls.length;i++){{
-    var l=ls[i];
-    if(l.getAttribute('data-ty-pwa')==='1')continue;
-    var hr=(l.getAttribute('href')||'').toLowerCase();
-    if(!hr||hr.indexOf('favicon')!==-1||l.getAttribute('rel')==='apple-touch-icon'||l.getAttribute('rel')==='manifest'){{
+var wins=[];
+try{{if(window.parent&&window.parent.document)wins.push(window.parent);}}catch(e){{}}
+try{{if(window.top&&window.top.document&&wins.indexOf(window.top)===-1)wins.push(window.top);}}catch(e){{}}
+if(!wins.length)wins=[window];
+function patchWin(p){{
+  var d=p.document,h=d&&(d.head||d.getElementsByTagName('head')[0]);
+  if(!h)return;
+  function upLink(rel,attrs){{
+    var q=h.querySelectorAll('link[rel="'+rel+'"][data-ty-pwa="1"]');
+    var el=q.length?q[0]:d.createElement('link');
+    el.setAttribute('rel',rel);el.setAttribute('data-ty-pwa','1');
+    Object.keys(attrs).forEach(function(k){{el.setAttribute(k,attrs[k]);}});
+    if(!el.parentNode)h.appendChild(el);
+  }}
+  function upMeta(name,content){{
+    var el=h.querySelector('meta[name="'+name+'"]');
+    if(!el){{el=d.createElement('meta');el.setAttribute('name',name);h.appendChild(el);}}
+    el.setAttribute('content',content);
+  }}
+  function stripCrowns(){{
+    var ls=h.querySelectorAll('link[rel*="icon"],link[rel="apple-touch-icon"],link[rel="manifest"]');
+    for(var i=0;i<ls.length;i++){{
+      var l=ls[i];
+      if(l.getAttribute('data-ty-pwa')==='1')continue;
       if(l.parentNode)l.parentNode.removeChild(l);
     }}
   }}
-}}
-stripCrowns();
-upLink('apple-touch-icon',{{sizes:'180x180',href:appleHref}});
-upLink('icon',{{type:'image/png',sizes:'192x192',href:iconHref}});
-upLink('shortcut icon',{{type:'image/png',href:iconHref}});
-upMeta('theme-color','#E65100');
-upMeta('mobile-web-app-capable','yes');
-upMeta('apple-mobile-web-app-capable','yes');
-upMeta('apple-mobile-web-app-status-bar-style','black-translucent');
-upMeta('apple-mobile-web-app-title','Toeceyarina');
-if(!p.__tyPwaObs&&typeof MutationObserver!=='undefined'){{
-  p.__tyPwaObs=new MutationObserver(function(){{stripCrowns();}});
-  p.__tyPwaObs.observe(h,{{childList:true,subtree:true}});
-}}
-fetch('/app/static/manifest.json',{{method:'HEAD',cache:'no-store'}}).then(function(r){{
-  if(r&&r.ok){{
-    upLink('manifest',{{href:'/app/static/manifest.json'}});
-    upLink('apple-touch-icon',{{sizes:'180x180',href:'/app/static/apple-touch-icon.png'}});
-    upLink('icon',{{type:'image/png',sizes:'192x192',href:'/app/static/icon-192.png'}});
-  }}else{{
-    upLink('manifest',{{href:manFb}});
+  stripCrowns();
+  upLink('apple-touch-icon',{{sizes:'180x180',href:appleHref}});
+  upLink('icon',{{type:'image/png',sizes:'192x192',href:iconHref}});
+  upLink('shortcut icon',{{type:'image/png',href:iconHref}});
+  upLink('manifest',{{href:manFb}});
+  upMeta('theme-color','#E65100');
+  upMeta('mobile-web-app-capable','yes');
+  upMeta('apple-mobile-web-app-capable','yes');
+  upMeta('apple-mobile-web-app-status-bar-style','black-translucent');
+  upMeta('apple-mobile-web-app-title','Toeceyarina');
+  if(!p.__tyPwaObs&&typeof MutationObserver!=='undefined'){{
+    p.__tyPwaObs=new MutationObserver(function(){{stripCrowns();}});
+    p.__tyPwaObs.observe(h,{{childList:true,subtree:true}});
   }}
-}}).catch(function(){{upLink('manifest',{{href:manFb}});}});
+  function tryStatic(idx){{
+    var urls=['/app/static/manifest.json','./app/static/manifest.json'];
+    if(idx>=urls.length)return;
+    var url=urls[idx];
+    fetch(url,{{method:'HEAD',cache:'no-store'}}).then(function(r){{
+      if(r&&r.ok){{
+        var base=url.replace('/manifest.json','');
+        upLink('manifest',{{href:url}});
+        upLink('apple-touch-icon',{{sizes:'180x180',href:base+'/apple-touch-icon.png'}});
+        upLink('icon',{{type:'image/png',sizes:'192x192',href:base+'/icon-192.png'}});
+      }}else{{tryStatic(idx+1);}}
+    }}).catch(function(){{tryStatic(idx+1);}});
+  }}
+  tryStatic(0);
+}}
+for(var i=0;i<wins.length;i++){{try{{patchWin(wins[i]);}}catch(e){{}}}}
 }}catch(e){{}}}})();</script>""", height=0)
 def main():
     _esc_p = _ruta_escudo()
