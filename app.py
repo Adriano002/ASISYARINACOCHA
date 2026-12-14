@@ -1055,49 +1055,25 @@ def _qr_nombre_corto(al, fallback=""):
 def _qr_overlay_info(ok, tipo, msg, extra, fallback_dni=""):
     al = (extra or {}).get("alumno") or {}
     nom = _qr_nombre_corto(al, f"DNI {fallback_dni}" if fallback_dni else "")
+    gs = f"{al.get('grado', '')} {al.get('seccion', '')}".strip() if al else ""
+    nom_gs = f"{nom} ({gs})" if (nom and gs) else nom
     es_dup = (not ok and tipo == "ERROR" and ("ya registro" in msg or "ya tiene" in msg))
-    if tipo == "PREGUNTA_PSICO": return "psico", "CITA PSICOLOGIA", nom or "Confirmar abajo"
-    if es_dup: return "duplicado", "YA REGISTRADO", nom
-    if tipo == "BLOQUEADO": return "bloqueado", "SUSPENDIDO" if (extra or {}).get("es_sancion_disciplinaria") else "BLOQUEADO", nom
+    if tipo == "PREGUNTA_PSICO": return "psico", "PSICOLOGÍA", f"{nom} · Confirmar abajo" if nom else "Confirmar abajo"
+    if es_dup: return "duplicado", "YA REGISTRADO", nom_gs
+    if tipo == "BLOQUEADO": return "bloqueado", "SUSPENDIDO" if (extra or {}).get("es_sancion_disciplinaria") else "BLOQUEADO", nom_gs
     if not ok or tipo == "ERROR":
-        sub = "NO ENCONTRADO" if "no encontrado" in msg.lower() else ("FUERA DE HORARIO" if "fuera de horario" in msg.lower() else ("FERIADO" if "feriado" in msg.lower() else (nom or "ERROR")))
-        return "error", "ERROR", sub
+        tit = "NO ENCONTRADO" if "no encontrado" in msg.lower() else ("FUERA HORARIO" if "fuera de horario" in msg.lower() else ("FERIADO" if "feriado" in msg.lower() else "AVISO"))
+        return "error", tit, nom_gs or msg
     if tipo == "TARDANZA":
         n = (extra or {}).get("numero")
-        tit = f"TARDANZA {n}a" if n else "TARDANZA"
-        sub = "ULTIMA OPORTUNIDAD" if (extra or {}).get("ultima_oportunidad") else ("MAÑANA BLOQUEADO" if (extra or {}).get("alcanzo_limite") else nom)
+        tit = f"TARDANZA {n}ª" if n else "TARDANZA"
+        sub = f"ÚLTIMA OPORT. · {nom}" if (extra or {}).get("ultima_oportunidad") else (f"MAÑANA BLOQUEO · {nom}" if (extra or {}).get("alcanzo_limite") else nom_gs)
         return "tardanza", tit, sub
-    if tipo == "REFORZAMIENTO": return "reforzamiento", "REFORZAMIENTO", nom
-    return "puntual", "PUNTUAL", nom
+    if tipo == "REFORZAMIENTO": return "reforzamiento", "REFORZAMIENTO", nom_gs
+    return "puntual", "PUNTUAL", nom_gs
 _QR_UI_CSS = """<style>
-.qr-scan-header{display:flex;align-items:center;justify-content:space-between;margin:10px 0 8px 0;font-size:0.86rem;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;opacity:0.88}
-div.qr-msg{position:relative;border-radius:12px;padding:13px 16px;margin-bottom:10px;border:1.5px solid rgba(148,163,184,0.35);border-left-width:7px;box-shadow:0 4px 14px rgba(15,23,42,0.12);transition:transform .12s ease}
-div.qr-msg.qr-hist-card{padding:10px 14px;margin-bottom:8px;border-left-width:6px;box-shadow:0 2px 8px rgba(15,23,42,0.08)}
-div.qr-msg.qr-puntual{border-left-color:#16A34A;background:rgba(22,163,74,0.13)}
-div.qr-msg.qr-tardanza{border-left-color:#EAB308;background:rgba(234,179,8,0.14)}
-div.qr-msg.qr-ultima{border-left-color:#F97316;background:rgba(249,115,22,0.16)}
-div.qr-msg.qr-derivado,div.qr-msg.qr-retenido,div.qr-msg.qr-bloqueado{border-left-color:#DC2626;background:rgba(220,38,38,0.15)}
-div.qr-msg.qr-refuerzo{border-left-color:#2563EB;background:rgba(37,99,235,0.14)}
-div.qr-msg.qr-info{border-left-color:#0284C7;background:rgba(2,132,199,0.12)}
-div.qr-msg.qr-error{border-left-color:#E11D48;background:rgba(225,29,72,0.13)}
-.qr-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;flex-wrap:wrap}
-.qr-badge{display:inline-block;padding:2px 9px;border-radius:6px;font-size:0.74rem;font-weight:800;letter-spacing:0.05em;color:#FFFFFF;background:#475569}
-.qr-puntual .qr-badge{background:#16A34A}
-.qr-tardanza .qr-badge{background:#CA8A04}
-.qr-ultima .qr-badge{background:#EA580C}
-.qr-derivado .qr-badge,.qr-retenido .qr-badge,.qr-bloqueado .qr-badge{background:#DC2626}
-.qr-refuerzo .qr-badge{background:#2563EB}
-.qr-info .qr-badge{background:#0284C7}
-.qr-error .qr-badge{background:#E11D48}
-.qr-hora{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.78rem;font-weight:700;opacity:0.78}
-.qr-evento{font-size:0.78rem;font-weight:700;opacity:0.85;margin-bottom:2px}
-.qr-nombre{font-size:1.12rem;font-weight:800;line-height:1.25;letter-spacing:-0.01em}
-.qr-hist-card .qr-nombre{font-size:1.0rem}
-.qr-texto{font-size:0.93rem;font-weight:600;margin-top:3px;opacity:0.95}
-.scan-ultimos-panel{margin-top:14px;padding:12px 14px 6px 14px;border-radius:14px;border:1.5px solid rgba(232,123,74,0.45);background:rgba(232,123,74,0.06)}
-.scan-ultimos{font-size:0.92rem;font-weight:800;letter-spacing:0.06em;text-transform:uppercase;color:#E87B4A;margin-bottom:9px;display:flex;align-items:center;justify-content:space-between}
 .qr-countdown-box{margin:6px 0 8px 0;padding:8px 12px;border-radius:10px;background:rgba(148,163,184,0.12);border:1px solid rgba(148,163,184,0.32)}
-.qr-countdown-txt{font-size:0.86rem;font-weight:700;margin-bottom:5px;display:flex;justify-content:space-between;align-items:center}
+.qr-countdown-txt{font-size:0.84rem;font-weight:700;margin-bottom:5px;display:flex;justify-content:space-between;align-items:center}
 .qr-countdown-track{width:100%;height:7px;border-radius:999px;background:rgba(148,163,184,0.28);overflow:hidden}
 .qr-countdown-fill{height:100%;border-radius:999px;transition:width .35s linear}
 </style>"""
@@ -1122,31 +1098,33 @@ def _procesar_escaneo(dni, resolviendo_psico=False):
             pass
         else:
             c = st.session_state.get("_qr_sonido_contador", 0) + 1; st.session_state["_qr_sonido_contador"] = c
+            hr_c = ahora().strftime("%H:%M")
             if dni == st.session_state.get("_psico_dni"):
                 st.toast("Cuestionario pendiente para este alumno. Responde Sí o No.", icon=":material/psychology:")
                 st.session_state["_qr_sonido_pendiente"] = {"kind": "duplicado", "nonce": c, "ts": time.time()}
-                st.session_state["_qr_overlay_pendiente"] = {"kind": "psico", "title": "CITA PSICOLOGIA", "sub": "Responde Si o No abajo", "nonce": c}
+                st.session_state["_qr_overlay_pendiente"] = {"kind": "psico", "title": "PSICOLOGÍA", "sub": "Responde Sí o No abajo", "hora": hr_c, "nonce": c}
             else:
                 st.toast("Responde primero el cuestionario de psicología pendiente.", icon=":material/warning:")
                 st.session_state["_qr_sonido_pendiente"] = {"kind": "error", "nonce": c, "ts": time.time()}
-                st.session_state["_qr_overlay_pendiente"] = {"kind": "error", "title": "PENDIENTE", "sub": "Responde cuestionario abajo", "nonce": c}
+                st.session_state["_qr_overlay_pendiente"] = {"kind": "error", "title": "PENDIENTE", "sub": "Responde cuestionario abajo", "hora": hr_c, "nonce": c}
             return
     ok, tipo, msg, extra = registrar_entrada(dni, u, origen="qr")
     if resolviendo_psico: _clr_psico()
     es_dup = (not ok and tipo == "ERROR" and ("ya registro" in msg or "ya tiene" in msg))
     sonido = "error" if tipo == "PREGUNTA_PSICO" else ("duplicado" if es_dup else ("error" if (not ok and tipo == "ERROR") else ("bloqueado" if tipo == "BLOQUEADO" else ("tardanza" if (ok and tipo == "TARDANZA") else ("puntual" if ok else "error")))))
     ov_kind, ov_title, ov_sub = _qr_overlay_info(ok, tipo, msg, extra, fallback_dni=dni)
+    hr_c = ahora().strftime("%H:%M")
     hist = [m for m in st.session_state.get("_qr_mensajes", []) if m.get("tipo") != "PREGUNTA_PSICO"]
-    hist.insert(0, {"dni": dni, "tipo": tipo, "mensaje": msg, "extra": extra, "ts": time.time(), "hora": ahora().strftime("%H:%M:%S")})
+    hist.insert(0, {"dni": dni, "tipo": tipo, "mensaje": msg, "extra": extra, "ts": time.time(), "hora": hr_c})
     st.session_state["_qr_mensajes"] = hist[:4]
     c = st.session_state.get("_qr_sonido_contador", 0) + 1; st.session_state["_qr_sonido_contador"] = c
     st.session_state["_qr_sonido_pendiente"] = {"kind": sonido, "nonce": c, "ts": time.time()}
-    st.session_state["_qr_overlay_pendiente"] = {"kind": ov_kind, "title": ov_title, "sub": ov_sub, "nonce": c}
-def _emitir_feedback_qr(kind, title="", sub="", ov_kind=None):
+    st.session_state["_qr_overlay_pendiente"] = {"kind": ov_kind, "title": ov_title, "sub": ov_sub, "hora": hr_c, "nonce": c}
+def _emitir_feedback_qr(kind, title="", sub="", ov_kind=None, hora="", nonce=None):
     ok_k = ov_kind or kind
     if kind or ok_k:
-        kj, okj, tj, sj = json.dumps(kind or ""), json.dumps(ok_k or ""), json.dumps(title or ""), json.dumps(sub or "")
-        st.components.v1.html(f"<script>(function(){{try{{var p=window.parent||window;if({kj}){{if(typeof p.__qrFeedback==='function')p.__qrFeedback({kj});else if(typeof window.__qrFeedback==='function')window.__qrFeedback({kj});}}if({okj}){{if(typeof p.__qrOverlay==='function')p.__qrOverlay({okj},{tj},{sj});else if(typeof window.__qrOverlay==='function')window.__qrOverlay({okj},{tj},{sj});}}}}catch(e){{}}}})();</script>", height=0)
+        kj, okj, tj, sj, hj, nj = json.dumps(kind or ""), json.dumps(ok_k or ""), json.dumps(title or ""), json.dumps(sub or ""), json.dumps(hora or ""), json.dumps(nonce)
+        st.components.v1.html(f"<script>(function(){{try{{var p=window.parent||window;if({kj}){{if(typeof p.__qrFeedback==='function')p.__qrFeedback({kj});else if(typeof window.__qrFeedback==='function')window.__qrFeedback({kj});}}if({okj}){{if(typeof p.__qrOverlay==='function')p.__qrOverlay({okj},{tj},{sj},{hj},{nj});else if(typeof window.__qrOverlay==='function')window.__qrOverlay({okj},{tj},{sj},{hj},{nj});}}}}catch(e){{}}}})();</script>", height=0)
 def _qr_tiene_temporizador_activo():
     ms = st.session_state.get("_qr_mensajes") or []
     return bool(ms and ms[0].get("tipo") in ("PREGUNTA_PSICO", "BLOQUEADO"))
@@ -1165,16 +1143,10 @@ def _render_qr_mensajes_bloque():
             else:
                 st.session_state["_qr_mensajes"] = mensajes[1:]
             st.rerun()
-    else:
-        restante = None
-    st.markdown(_QR_UI_CSS, unsafe_allow_html=True)
-    st.markdown('<div class="qr-scan-header"><span>Último escaneo</span></div>', unsafe_allow_html=True)
-    _render_mensaje_qr(m0, key_sfx="act", restante=restante)
-    hist = [m for m in mensajes[1:4] if m.get("tipo") not in ("PREGUNTA_PSICO", "BLOQUEADO")]
-    if hist:
-        st.markdown(f'<div class="scan-ultimos-panel"><div class="scan-ultimos"><span>Últimos escaneos</span><span>{len(hist)} reciente(s)</span></div>', unsafe_allow_html=True)
-        for idx, m in enumerate(hist): _render_mensaje_qr(m, key_sfx=f"h{idx}")
-        st.markdown('</div>', unsafe_allow_html=True)
+        st.markdown(_QR_UI_CSS, unsafe_allow_html=True)
+        _render_mensaje_qr(m0, key_sfx="act", restante=restante)
+    elif (ahora_ts - m0.get("ts", 0)) < 8:
+        _render_alertas_toe((m0.get("extra") or {}).get("alerta_toe") or [])
 @st.fragment(run_every=1)
 def _frag_qr_mensajes_live():
     _render_qr_mensajes_bloque()
@@ -1192,7 +1164,7 @@ def escaner_qr_continuo(key="qr_scanner", scan_res=None, render_scanner=True):
             s_ev = st.session_state.pop("_qr_sonido_pendiente", None) or {}
             o_ev = st.session_state.pop("_qr_overlay_pendiente", None) or {}
             if s_ev or o_ev:
-                _emitir_feedback_qr(s_ev.get("kind", ""), o_ev.get("title", ""), o_ev.get("sub", ""), ov_kind=o_ev.get("kind", ""))
+                _emitir_feedback_qr(s_ev.get("kind", ""), o_ev.get("title", ""), o_ev.get("sub", ""), ov_kind=o_ev.get("kind", ""), hora=o_ev.get("hora", ""), nonce=o_ev.get("nonce"))
     desbloq = st.session_state.get("_qr_desbloqueo_exitoso")
     if desbloq:
         st.success(f"**{desbloq['nombre']}** desbloqueado con éxito. **Vuelve a escanear su QR**.")
@@ -1209,11 +1181,10 @@ def _render_countdown_banner(restante, nota, color="#EAB308"):
     st.markdown(f'<div class="qr-countdown-box"><div class="qr-countdown-txt"><span>{_esc(nota)}</span><span>⏱️ {int(restante)}s</span></div><div class="qr-countdown-track"><div class="qr-countdown-fill" style="width:{pct}%;background:{color};"></div></div></div>', unsafe_allow_html=True)
 def _render_mensaje_qr(msg, key_sfx="act", restante=None):
     tipo, mensaje, extra = msg["tipo"], msg["mensaje"], msg.get("extra") or {}
-    alumno = extra.get("alumno") or {}; ev, dni = extra.get("evento_nombre"), alumno.get("dni")
+    alumno = extra.get("alumno") or {}; dni = alumno.get("dni")
     nom_al = _nombre_completo(alumno) if alumno else ""
-    hora_s = msg.get("hora") or ""
     if tipo == "PREGUNTA_PSICO":
-        st.warning(f"El alumno **{nom_al}** está llegando después de las 8:00 AM."); st.info("¿Este alumno viene de cita psicológica?")
+        st.warning(f"**{nom_al}** llega después de las 8:00 AM. ¿Viene de cita psicológica?", icon=":material/psychology:")
         if restante is not None and key_sfx == "act":
             _render_countdown_banner(restante, "Se marcará tardanza y se cerrará solo en", color="#F59E0B")
         if key_sfx == "act":
@@ -1224,21 +1195,12 @@ def _render_mensaje_qr(msg, key_sfx="act", restante=None):
                     st.session_state["_psico_preguntar"], st.session_state["_psico_dni"], st.session_state["_psico_afirmativo"] = True, dni, val
                     _procesar_escaneo(dni, resolviendo_psico=True); st.rerun()
         return
-    clase = {"PUNTUAL": "qr-puntual", "TARDANZA": "qr-tardanza", "REFORZAMIENTO": "qr-refuerzo", "BLOQUEADO": "qr-bloqueado", "INFO": "qr-info", "ERROR": "qr-error"}.get(tipo, "qr-error")
-    badge_txt = {"PUNTUAL": "PUNTUAL", "TARDANZA": f"TARDANZA {extra.get('numero')}ª" if extra.get("numero") else "TARDANZA", "REFORZAMIENTO": "REFORZAMIENTO", "BLOQUEADO": "SUSPENDIDO" if extra.get("es_sancion_disciplinaria") else "BLOQUEADO", "INFO": "INFO", "ERROR": "AVISO"}.get(tipo, tipo)
-    if tipo == "TARDANZA":
-        if extra.get("accion") == ACC_DERIVADO: mensaje += " -> Derivar a Direccion"; clase = "qr-derivado"
-        if extra.get("alcanzo_limite"): clase = "qr-retenido"; badge_txt = "ÚLTIMA (MAÑANA BLOQUEADO)"
-        elif extra.get("ultima_oportunidad"): clase = "qr-ultima"; badge_txt = f"TARDANZA {extra.get('numero')}ª · ÚLTIMA OPORT."
-    hist_cls = " qr-hist-card" if key_sfx != "act" else ""
-    hora_html = f'<span class="qr-hora">{_esc(hora_s)}</span>' if hora_s else ""
-    st.markdown(f'<div class="qr-msg {clase}{hist_cls}"><div class="qr-card-top"><span class="qr-badge">{_esc(badge_txt)}</span>{hora_html}</div>' + (f'<div class="qr-evento">Evento: {_esc(ev)}</div>' if ev else '') + (f'<div class="qr-nombre">{_esc(nom_al)}</div>' if alumno else '') + f'<div class="qr-texto">{_esc(mensaje)}</div></div>', unsafe_allow_html=True)
     if key_sfx == "act": _render_alertas_toe(extra.get("alerta_toe") or [])
     if key_sfx == "act" and tipo == "BLOQUEADO" and alumno and alumno.get("id"):
         aid = alumno["id"]
         if extra.get("es_sancion_disciplinaria"):
             sanc = extra.get("sancion") or {}
-            st.error(f"Medida disciplinaria vigente ({sanc.get('tipo', 'Sancion')}): {sanc.get('motivo', '')}. Retener y derivar a Direccion.", icon=":material/block:")
+            st.error(f"**{nom_al}** — {sanc.get('tipo', 'Sanción')}: {sanc.get('motivo', '')}. Retener y derivar a Dirección.", icon=":material/block:")
             if restante is not None:
                 _render_countdown_banner(restante, "Este aviso desaparecerá automáticamente en", color="#EF4444")
             if st.session_state["user"]["rol"] in ("Admin", "Direccion") and sanc.get("id"):
@@ -1246,7 +1208,7 @@ def _render_mensaje_qr(msg, key_sfx="act", restante=None):
                     levantar_suspension(sanc["id"], st.session_state["user"], "Levantamiento desde control de puerta por Direccion")
                     st.session_state["_qr_desbloqueo_exitoso"] = {"dni": dni, "nombre": nom_al}; st.session_state.pop("_qr_mensajes", None); st.rerun()
         else:
-            st.warning("¿Deseas desbloquear a este estudiante ahora?")
+            st.error(f"**{nom_al}** — BLOQUEADO. ¿Deseas desbloquear a este estudiante ahora?", icon=":material/block:")
             if restante is not None:
                 _render_countdown_banner(restante, "Si no respondes, quedará bloqueado y desaparecerá en", color="#EF4444")
             c1, c2 = st.columns(2)
