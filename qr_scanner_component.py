@@ -1,7 +1,7 @@
 import streamlit as st
 
 QR_SCANNER_COMPONENT = st.components.v2.component(
-    name="mi_qr_scanner_v18",
+    name="mi_qr_scanner_v20",
     isolate_styles=False,
     html="""
     <div id="qr-wrapper">
@@ -16,14 +16,14 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
     css="""
     #qr-wrapper {
         width: 100%;
-        max-width: 340px;
+        max-width: 460px;
         margin: 0 auto;
     }
 
     #qr-wrapper .qr-stage {
         position: relative;
         width: 100%;
-        height: 320px;
+        height: 360px;
         border-radius: 12px;
         overflow: hidden;
         border: 3px solid #E65100;
@@ -46,10 +46,56 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
         box-shadow: 0 0 24px rgba(239, 68, 68, 0.65);
     }
 
+    #qr-wrapper .qr-stage.lan-notice {
+        border-color: #38BDF8;
+        background: linear-gradient(160deg, #0F172A 0%, #1E293B 100%);
+        box-shadow: 0 8px 22px rgba(15, 23, 42, 0.35);
+    }
+
+    #qr-wrapper .qr-lan-card {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 20px 18px;
+        height: 100%;
+        box-sizing: border-box;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        color: #E2E8F0;
+    }
+
+    #qr-wrapper .qr-lan-title {
+        margin-top: 10px;
+        font-size: 16px;
+        font-weight: 800;
+        color: #38BDF8;
+        line-height: 1.25;
+    }
+
+    #qr-wrapper .qr-lan-desc {
+        margin-top: 8px;
+        font-size: 12.5px;
+        line-height: 1.45;
+        color: #CBD5E1;
+    }
+
+    #qr-wrapper .qr-lan-tip {
+        margin-top: 12px;
+        padding: 7px 10px;
+        border-radius: 8px;
+        background: rgba(56, 189, 248, 0.14);
+        border: 1px solid rgba(56, 189, 248, 0.35);
+        font-size: 12px;
+        font-weight: 600;
+        color: #E0F2FE;
+        line-height: 1.35;
+    }
+
     #qr-wrapper .qr-reader-box {
         width: 100%;
-        height: 320px;
-        min-height: 320px;
+        height: 360px;
+        min-height: 360px;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -65,54 +111,63 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
 
     #qr-wrapper .qr-hud-overlay {
         position: absolute;
-        inset: 0;
+        left: 8px;
+        right: 8px;
+        bottom: 8px;
         z-index: 25;
         display: flex;
-        align-items: center;
-        justify-content: center;
-        pointer-events: none;
-        opacity: 0;
-        transform: scale(0.84);
-        transition: opacity 0.18s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
-    #qr-wrapper .qr-hud-overlay.visible {
-        opacity: 1;
-        transform: scale(1);
-    }
-
-    #qr-wrapper .qr-hud-card {
-        display: flex;
         flex-direction: column;
+        justify-content: flex-end;
+        gap: 4px;
+        max-height: 44%;
+        overflow: hidden;
+        pointer-events: none;
+    }
+
+    #qr-wrapper .qr-chat-line {
+        display: flex;
         align-items: center;
-        justify-content: center;
-        text-align: center;
-        padding: 16px 22px;
-        border-radius: 18px;
-        min-width: 175px;
-        max-width: 86%;
-        background: rgba(10, 14, 23, 0.82);
-        backdrop-filter: blur(5px);
-        -webkit-backdrop-filter: blur(5px);
-        border: 2.5px solid rgba(255, 255, 255, 0.25);
-        box-shadow: 0 12px 30px rgba(0, 0, 0, 0.65);
+        gap: 6px;
+        padding: 4px 8px;
+        border-radius: 7px;
+        background: rgba(10, 14, 23, 0.68);
+        backdrop-filter: blur(4px);
+        -webkit-backdrop-filter: blur(4px);
+        border-left: 3.5px solid #94A3B8;
         font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    }
-
-    #qr-wrapper .qr-hud-title {
-        margin-top: 8px;
-        font-size: 18px;
-        font-weight: 800;
-        letter-spacing: 0.05em;
-        line-height: 1.15;
-    }
-
-    #qr-wrapper .qr-hud-sub {
-        margin-top: 4px;
-        font-size: 13px;
-        font-weight: 600;
-        color: #E2E8F0;
+        font-size: 11.5px;
         line-height: 1.25;
+        color: #F8FAFC;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+        max-width: 100%;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    #qr-wrapper .qr-chat-time {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10px;
+        color: #94A3B8;
+        flex-shrink: 0;
+    }
+
+    #qr-wrapper .qr-chat-tag {
+        padding: 1px 5px;
+        border-radius: 4px;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0.03em;
+        color: #FFFFFF;
+        flex-shrink: 0;
+    }
+
+    #qr-wrapper .qr-chat-txt {
+        font-weight: 600;
+        color: #F1F5F9;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     #qr-wrapper .qr-status {
@@ -198,9 +253,9 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
     }
 
     if (typeof window.__qrOverlay !== 'function') {
-        window.__qrOverlay = function(kind, title, sub) {
+        window.__qrOverlay = function(kind, title, sub, hora, nonce) {
             if (typeof window.__qrOverlayActiveFn === 'function') {
-                window.__qrOverlayActiveFn(kind, title, sub);
+                window.__qrOverlayActiveFn(kind, title, sub, hora, nonce);
             }
         };
     }
@@ -329,9 +384,8 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
             }
             const ov = data && data.overlay;
             if (ov && ov.kind && ov.nonce && ov.nonce !== window.__qrLastOverlayNonce) {
-                window.__qrLastOverlayNonce = ov.nonce;
                 if (typeof window.__qrOverlay === 'function') {
-                    window.__qrOverlay(ov.kind, ov.title, ov.sub);
+                    window.__qrOverlay(ov.kind, ov.title, ov.sub, ov.hora, ov.nonce);
                 }
             }
         } catch (_) {}
@@ -373,6 +427,7 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
             initTimer: null,
             statusTimer: null,
             overlayTimer: null,
+            chatPruneTimer: null,
             setTriggerValue,
             lastDni: null,
             lastTs: 0,
@@ -394,29 +449,89 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
             }
         }
 
-        function showOverlay(kind, title, sub) {
+        function showLanNotice() {
+            if (state.destroyed) return;
+            if (errorEl) {
+                errorEl.style.display = 'none';
+                errorEl.textContent = '';
+            }
+            if (stageEl) {
+                stageEl.classList.remove('hud-ok', 'hud-warn', 'hud-err');
+                stageEl.classList.add('lan-notice');
+            }
+            if (readerEl) {
+                readerEl.style.background = 'transparent';
+                readerEl.innerHTML =
+                    '<div class="qr-lan-card">' +
+                        '<svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+                            '<rect x="2" y="4" width="20" height="13" rx="2"/>' +
+                            '<path d="M8 21h8M12 17v4"/>' +
+                            '<circle cx="12" cy="10.5" r="2.2"/>' +
+                        '</svg>' +
+                        '<div class="qr-lan-title">Cámara activa solo en la PC de Puerta</div>' +
+                        '<div class="qr-lan-desc">Estás conectado desde otro equipo en red local (HTTP). El escaneo con cámara funciona únicamente en el terminal principal de ingreso (localhost).</div>' +
+                        '<div class="qr-lan-tip">Desde aquí puedes usar el Buscador Rápido por DNI/Apellido o cambiar a Modo Manual.</div>' +
+                    '</div>';
+            }
+            setStatus('Terminal remoto en red local — Modo Manual y buscador disponibles');
+        }
+
+        function renderChatOverlay() {
             if (state.destroyed || !hudEl) return;
+            const now = Date.now();
+            const items = (window.__qrChatItems || []).filter((it) => (now - it.ts) < 12000).slice(-4);
+            window.__qrChatItems = items;
+            if (!items.length) {
+                hudEl.innerHTML = '';
+                return;
+            }
+            const len = items.length;
+            hudEl.innerHTML = items.map((it, idx) => {
+                const op = idx === len - 1 ? 1 : Math.max(0.55, 1 - (len - 1 - idx) * 0.16);
+                const tHtml = it.hora ? `<span class="qr-chat-time">${escapeHudHtml(it.hora)}</span>` : '';
+                const sHtml = it.sub ? `<span class="qr-chat-txt">${escapeHudHtml(it.sub)}</span>` : '';
+                return `<div class="qr-chat-line" style="border-left-color:${it.color};opacity:${op};">${tHtml}<span class="qr-chat-tag" style="background:${it.tagBg};">${escapeHudHtml(it.title)}</span>${sHtml}</div>`;
+            }).join('');
+        }
+
+        function showOverlay(kind, title, sub, hora, nonce) {
+            if (state.destroyed) return;
+            if (nonce && nonce === window.__qrLastOverlayNonce) return;
+            if (nonce) window.__qrLastOverlayNonce = nonce;
             const spec = hudSpec(kind, title, sub);
+            const k = String(kind || '').toLowerCase();
+            const tagBg = (k === 'puntual') ? '#16A34A' : (k === 'reforzamiento' ? '#2563EB' : (k === 'tardanza' || k === 'psico' ? '#CA8A04' : (k === 'duplicado' ? '#EA580C' : '#DC2626')));
+            const nowD = new Date();
+            const horaStr = hora || (String(nowD.getHours()).padStart(2, '0') + ':' + String(nowD.getMinutes()).padStart(2, '0'));
+            window.__qrChatItems = (window.__qrChatItems || []).concat([{
+                kind: k,
+                title: spec.title,
+                sub: spec.sub,
+                hora: horaStr,
+                color: spec.color,
+                tagBg,
+                ts: Date.now()
+            }]).slice(-4);
+            renderChatOverlay();
+            if (state.chatPruneTimer) clearTimeout(state.chatPruneTimer);
+            state.chatPruneTimer = setTimeout(() => {
+                state.chatPruneTimer = null;
+                renderChatOverlay();
+            }, 12200);
             if (state.overlayTimer) {
                 clearTimeout(state.overlayTimer);
                 state.overlayTimer = null;
             }
-            const subHtml = spec.sub ? `<div class="qr-hud-sub">${escapeHudHtml(spec.sub)}</div>` : '';
-            hudEl.innerHTML = `<div class="qr-hud-card" style="border-color:${spec.color};">${spec.svg}<div class="qr-hud-title" style="color:${spec.color};">${escapeHudHtml(spec.title)}</div>${subHtml}</div>`;
-            hudEl.classList.add('visible');
             if (stageEl) {
                 stageEl.classList.remove('hud-ok', 'hud-warn', 'hud-err');
                 stageEl.classList.add(spec.stageCls);
             }
             state.overlayTimer = setTimeout(() => {
                 state.overlayTimer = null;
-                if (!state.destroyed && hudEl) {
-                    hudEl.classList.remove('visible');
-                }
                 if (!state.destroyed && stageEl) {
                     stageEl.classList.remove('hud-ok', 'hud-warn', 'hud-err');
                 }
-            }, spec.dur);
+            }, Math.min(spec.dur, 1600));
         }
 
         function teardown() {
@@ -433,6 +548,10 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
             if (state.overlayTimer) {
                 clearTimeout(state.overlayTimer);
                 state.overlayTimer = null;
+            }
+            if (state.chatPruneTimer) {
+                clearTimeout(state.chatPruneTimer);
+                state.chatPruneTimer = null;
             }
             try { state.ac.abort(); } catch (_) {}
             const sc = state.scanner;
@@ -469,6 +588,7 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
         window.__qrActiveCleanup = teardown;
         window.__qrOverlayActiveFn = showOverlay;
         handleFeedbackData(data);
+        renderChatOverlay();
 
         // Desbloquear AudioContext al primer gesto del usuario
         const unlockAudio = () => getSharedAudioCtx();
@@ -521,6 +641,13 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
 
         async function startScanner() {
             if (state.destroyed || !readerEl) return;
+            const host = String(window.location.hostname || '');
+            const isLocalHost = /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(host);
+            const hasMedia = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+            if (!isLocalHost && (window.isSecureContext === false || !hasMedia)) {
+                showLanNotice();
+                return;
+            }
             setStatus('Cargando lector QR...');
             try {
                 if (window.__qrLastStopPromise) {
@@ -556,8 +683,13 @@ QR_SCANNER_COMPONENT = st.components.v2.component(
                 setStatus('Camara lista. Escanea un carnet QR...');
             } catch (err) {
                 if (state.destroyed) return;
+                const msg = err && err.message ? err.message : String(err);
+                if (!isLocalHost && (window.isSecureContext === false || !hasMedia || /secure|mediaDevices|getUserMedia|only secure origins/i.test(msg))) {
+                    showLanNotice();
+                    return;
+                }
                 setStatus('Sin acceso a camara');
-                showError('No se pudo iniciar la camara: ' + (err && err.message ? err.message : String(err)));
+                showError('No se pudo iniciar la camara: ' + msg);
             }
         }
 
