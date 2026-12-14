@@ -2753,10 +2753,6 @@ def vista_dias_especiales():
     if not (usuario := _req_rol("Admin", "Direccion")): return
     _hud("Días Especiales y Feriados", "Calendario de eventos institucionales y días no laborables", icon="event", badge="CALENDARIO")
     _contenido_dias_especiales(usuario)
-def _frag_justificacion_previa(usuario):
-    st.subheader("Justificación previa", icon=":material/fact_check:"); t1, t2 = st.tabs([":material/history: Historial global", ":material/add_circle: Registrar"])
-    with t1: _render_historial_global_jp(usuario)
-    with t2: _render_registrar_jp(usuario)
 def _selec_al_modulo(clave, on_click_key, key_boton, rerun_scope="app"):
     al_id = st.session_state.get(on_click_key)
     if not al_id:
@@ -2765,91 +2761,236 @@ def _selec_al_modulo(clave, on_click_key, key_boton, rerun_scope="app"):
     al = _get_al(al_id)
     if not al: st.session_state.pop(on_click_key, None); _reset_selector(clave); _do_rerun(rerun_scope); return None
     return al
+_JP_MOVIL_CSS = """<style>
+.st-key-jp_tipo_reg div[role="radiogroup"],.st-key-jp_vista_sub div[role="radiogroup"]{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px!important;width:100%!important}
+.st-key-jp_tipo_reg div[role="radiogroup"]>label,.st-key-jp_vista_sub div[role="radiogroup"]>label,.st-key-jp_fecha_chip div[role="radiogroup"]>label,.st-key-jp_perm_dur div[role="radiogroup"]>label{margin:0!important;padding:9px 8px!important;border-radius:10px!important;border:1.5px solid rgba(148,163,184,.35)!important;background:rgba(148,163,184,.07)!important;justify-content:center!important;cursor:pointer!important;transition:all .15s ease!important}
+.st-key-jp_tipo_reg div[role="radiogroup"]>label p,.st-key-jp_vista_sub div[role="radiogroup"]>label p,.st-key-jp_fecha_chip div[role="radiogroup"]>label p,.st-key-jp_perm_dur div[role="radiogroup"]>label p{font-size:0.9rem!important;font-weight:700!important;margin:0!important;white-space:normal!important;line-height:1.2!important;text-align:center!important}
+.st-key-jp_tipo_reg div[role="radiogroup"]>label:has(input:checked),.st-key-jp_vista_sub div[role="radiogroup"]>label:has(input:checked),.st-key-jp_fecha_chip div[role="radiogroup"]>label:has(input:checked),.st-key-jp_perm_dur div[role="radiogroup"]>label:has(input:checked){border-color:#E87B4A!important;background:rgba(232,123,74,.18)!important;box-shadow:0 0 0 1px #E87B4A}
+.st-key-jp_fecha_chip div[role="radiogroup"]{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:6px!important;width:100%!important}
+.st-key-jp_perm_dur div[role="radiogroup"]{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px!important;width:100%!important}
+</style>"""
+def _jp_armar_motivo(preset, detalle):
+    det = (detalle or "").strip()
+    if preset == "Otro (escribir)": return det
+    return f"{preset}: {det}" if det else preset
+def _jp_selector_alumno_movil(usuario):
+    al_id = st.session_state.get("jp_perm_al_id")
+    if al_id:
+        al = _get_al(al_id)
+        if al: return al
+        st.session_state.pop("jp_perm_al_id", None)
+    st.markdown("**1. Busca o elige al estudiante**")
+    busq = st.text_input("Buscar por apellido, nombre o DNI", key="jp_busq_rapida", placeholder="Ej: Quispe o 74105299")
+    if busq and busq.strip():
+        df_b = buscar_alumnos(busq.strip(), limite=8)
+        if df_b.empty: st.info("Sin coincidencias con esa búsqueda.", icon=":material/search_off:")
+        else:
+            st.caption(f"Toca un alumno para seleccionarlo ({len(df_b)} resultado(s)):")
+            for _, r in df_b.iterrows():
+                lbl = f"{r['nombre_completo']} · {r['grado']} {r['seccion']} ({r['turno']}) · DNI {r['dni']}"
+                if st.button(lbl, key=f"jp_pick_{r['id']}", use_container_width=True, icon=":material/person:"):
+                    st.session_state["jp_perm_al_id"] = int(r["id"])
+                    _reset_selector("jp_aula", "jp_aula_al_id")
+                    st.rerun(scope="fragment")
+    with st.expander("O elegir por Grado y Sección", expanded=False, icon=":material/school:"):
+        idsec = _selector_grado_seccion("jp_aula", "Elige el grado", rerun_scope="fragment")
+        if idsec:
+            al_sel = _selector_alumno_lista("jp_aula", idsec, "jp_aula_al_id", rerun_scope="fragment")
+            if al_sel:
+                st.session_state["jp_perm_al_id"] = int(al_sel["id"])
+                _reset_selector("jp_aula", "jp_aula_al_id")
+                st.rerun(scope="fragment")
+    return None
 @st.fragment
-def _render_registrar_jp(usuario):
-    _render_flash("_jp_aviso", banner=True)
-    al = _selec_al_modulo("jp_sel", "jp_al_sel_id", "jp_sel_btn", rerun_scope="fragment")
+def _frag_jp_registro_rapido(usuario):
+    _render_flash("_jp_reg_aviso", banner=True)
+    st.markdown(_JP_MOVIL_CSS, unsafe_allow_html=True)
+    al = _jp_selector_alumno_movil(usuario)
     if not al: return
-    if (bloq := alumno_bloqueado(al["id"])): st.error("Este alumno está BLOQUEADO: " + (bloq.get("motivo") or ""), icon=":material/block:")
-    st.success(f"**{_nombre_completo(al)}** · DNI {al['dni']} · {al['grado']} {al['seccion']} · Turno {al['turno']}", icon=":material/person:")
-    if al.get("nombre_apoderado"): st.caption("Apoderado: " + al["nombre_apoderado"] + (" - Tel: " + al["telefono_apoderado"] if al.get("telefono_apoderado") else ""))
-    if st.button("Buscar otro alumno", key="jp_volver_buscar", icon=":material/arrow_back:"): st.session_state.pop("jp_al_sel_id", None); _reset_selector("jp_sel"); st.rerun(scope="fragment")
-    df_prev = _safe_df(lambda: leer_df('SELECT id,fecha_objetivo AS "Fecha objetivo",motivo AS Motivo,CASE WHEN aplicada=1 THEN \'Aplicada\' WHEN aplicada=-1 THEN \'Anulada\' ELSE \'Pendiente\' END AS Estado,COALESCE(creado_por,\'\') AS "Creado por" FROM justificaciones_previas WHERE alumno_id=? ORDER BY fecha_objetivo DESC', (al["id"],)))
-    if not df_prev.empty: st.markdown("**Justificaciones previas de este alumno**"); st.dataframe(df_prev, use_container_width=True, hide_index=True)
-    else: st.info("Sin justificaciones previas para este alumno.", icon=":material/info:")
-    st.divider(); st.markdown("**Registrar nueva justificación previa (FALTA)**"); hoy = ahora().date()
-    with st.form("form_just_prev"):
-        c1, c2 = st.columns(2); f_obj, mot = c1.date_input("Fecha objetivo", value=hoy, min_value=hoy, max_value=hoy + timedelta(days=2), key="jp_fecha"), c2.text_area("Motivo (obligatorio)", key="jp_motivo", placeholder="Ej: Cita médica")
-        if st.form_submit_button("Registrar justificación", type="primary", icon=":material/save:", use_container_width=True):
-            if not mot.strip(): st.error("El motivo es obligatorio.", icon=":material/error:")
-            else: _frag_ok_rerun(*crear_justificacion_previa(al["id"], f_obj.strftime("%Y-%m-%d"), FALTA, mot.strip(), usuario), key="_jp_aviso")
+    with st.container(border=True):
+        c_info, c_chg = st.columns([3.5, 1.2])
+        c_info.markdown(f"**{_nombre_completo(al)}**  \n`DNI {al['dni']}` · **{al['grado']} {al['seccion']}** · Turno {al['turno']}")
+        if al.get("nombre_apoderado"):
+            c_info.caption(f"Apoderado: {al['nombre_apoderado']}" + (f" · Tel: {al['telefono_apoderado']}" if al.get("telefono_apoderado") else ""))
+        if c_chg.button("Cambiar", key="jp_cambiar_al", use_container_width=True, icon=":material/swap_horiz:"):
+            for k in ("jp_perm_al_id", "_jp_al_anul_id", "_perm_al_anul_id"): st.session_state.pop(k, None)
+            st.rerun(scope="fragment")
+        if (bloq := alumno_bloqueado(al["id"])):
+            st.error(f"Alumno BLOQUEADO: {bloq.get('motivo') or ''}", icon=":material/block:")
+    tipo_op = st.radio("Tipo de autorización", ["Justificar Falta (Hoy–48h)", "Permiso Futuro (1–7 días)"], key="jp_tipo_reg", horizontal=True, label_visibility="collapsed")
+    hoy_d = ahora().date()
+    if tipo_op.startswith("Justificar"):
+        with st.container(border=True):
+            st.caption("Evita falta injustificada si el estudiante no asistirá hoy, mañana o pasado mañana.")
+            fechas_opts = [(hoy_d, f"Hoy ({hoy_d.strftime('%d/%m')})"), (hoy_d + timedelta(days=1), f"Mañana ({(hoy_d + timedelta(days=1)).strftime('%d/%m')})"), (hoy_d + timedelta(days=2), f"Pasado ({(hoy_d + timedelta(days=2)).strftime('%d/%m')})")]
+            idx_f = st.radio("¿Para qué día?", [0, 1, 2], format_func=lambda i: fechas_opts[i][1], key="jp_fecha_chip", horizontal=True)
+            f_obj = fechas_opts[idx_f][0]
+            mot_pre = st.selectbox("Motivo rápido", ["Cita médica", "Salud / Malestar", "Motivo familiar", "Trámite / Documentos", "Otro (escribir)"], key="jp_mot_preset")
+            mot_det = st.text_input("Detalle adicional" + (" *" if mot_pre == "Otro (escribir)" else " (opcional)"), key="jp_mot_det", placeholder="Ej: Atención en posta médica / observación...")
+            if st.button("Registrar Justificación", type="primary", use_container_width=True, icon=":material/check_circle:", key="jp_btn_guardar"):
+                mot_final = _jp_armar_motivo(mot_pre, mot_det)
+                if not mot_final: st.error("Escribe el motivo de la justificación.", icon=":material/error:")
+                else:
+                    ok, msg = crear_justificacion_previa(al["id"], f_obj.strftime("%Y-%m-%d"), FALTA, mot_final, usuario)
+                    if ok: st.session_state.pop("jp_mot_det", None)
+                    _frag_ok_rerun(ok, msg, key="_jp_reg_aviso")
+        df_al_jp = _safe_df(lambda: leer_df("SELECT id,fecha_objetivo,motivo,aplicada,COALESCE(creado_por,'') AS creado_por FROM justificaciones_previas WHERE alumno_id=? ORDER BY fecha_objetivo DESC LIMIT 6", (al["id"],)))
+        if not df_al_jp.empty:
+            st.markdown("**Últimas justificaciones de este alumno**")
+            for _, r in df_al_jp.iterrows():
+                ap, jid = int(r["aplicada"] or 0), int(r["id"])
+                est_lbl = "✅ Aplicada" if ap == 1 else ("🚫 Anulada" if ap == -1 else "⏳ Pendiente")
+                with st.container(border=True):
+                    ca, cb = st.columns([3.5, 1.3])
+                    ca.markdown(f"**{fmt_date(r['fecha_objetivo'])}** · {est_lbl}  \n{_esc(r['motivo'])}")
+                    if ap == 0:
+                        if st.session_state.get("_jp_al_anul_id") == jid:
+                            cb.caption("¿Anular?")
+                            cc1, cc2 = st.columns(2)
+                            if cc1.button("Sí, anular", key=f"jp_al_an_ok_{jid}", type="primary", use_container_width=True):
+                                st.session_state.pop("_jp_al_anul_id", None)
+                                _frag_ok_rerun(*anular_justificacion_previa(jid, usuario, "Anulada desde registro rápido"), key="_jp_reg_aviso")
+                            if cc2.button("Cancelar", key=f"jp_al_an_no_{jid}", use_container_width=True):
+                                st.session_state.pop("_jp_al_anul_id", None); st.rerun(scope="fragment")
+                        elif cb.button("Anular", key=f"jp_al_an_{jid}", icon=":material/cancel:", use_container_width=True):
+                            st.session_state["_jp_al_anul_id"] = jid; st.rerun(scope="fragment")
+                    elif ap == -1:
+                        if cb.button("Reactivar", key=f"jp_al_re_{jid}", icon=":material/restart_alt:", use_container_width=True):
+                            _frag_ok_rerun(*reactivar_justificacion_previa(jid, usuario), key="_jp_reg_aviso")
+    else:
+        with st.container(border=True):
+            manana = hoy_d + timedelta(days=1)
+            st.caption(f"Permiso anticipado para días futuros (desde mañana, máximo {MAX_DIAS_PERMISO} días).")
+            dur = st.radio("Duración del permiso", ["1 día (Mañana)", "2 días", "3 días", "Elegir fechas"], key="jp_perm_dur", horizontal=True)
+            if dur == "Elegir fechas":
+                c1, c2 = st.columns(2)
+                fi = c1.date_input("Fecha inicio", value=manana, min_value=manana, key="jp_perm_fi")
+                ff = c2.date_input("Fecha fin", value=manana, min_value=manana, key="jp_perm_ff")
+            else:
+                dias_n = 1 if dur.startswith("1") else (2 if dur.startswith("2") else 3)
+                fi, ff = manana, manana + timedelta(days=dias_n - 1)
+            n_dias = (ff - fi).days + 1
+            if ff < fi: st.error("La fecha fin no puede ser menor al inicio.", icon=":material/error:")
+            elif n_dias > MAX_DIAS_PERMISO: st.error(f"Máximo {MAX_DIAS_PERMISO} días permitidos.", icon=":material/error:")
+            else: st.info(f"Cubre del **{fi.strftime('%d/%m/%Y')}** al **{ff.strftime('%d/%m/%Y')}** ({n_dias} día{'s' if n_dias > 1 else ''})", icon=":material/date_range:")
+            pm_pre = st.selectbox("Motivo rápido", ["Viaje familiar", "Salud / Reposo médico", "Representación / Evento", "Trámite / Documentos", "Otro (escribir)"], key="jp_perm_preset")
+            pm_det = st.text_input("Detalle adicional" + (" *" if pm_pre == "Otro (escribir)" else " (opcional)"), key="jp_perm_det", placeholder="Ej: Viaje por motivo familiar / descanso médico...")
+            if st.button("Registrar Permiso", type="primary", use_container_width=True, icon=":material/event_available:", key="jp_btn_perm_save"):
+                mot_p = _jp_armar_motivo(pm_pre, pm_det)
+                if not mot_p: st.error("Escribe el motivo del permiso.", icon=":material/error:")
+                elif ff < fi: st.error("La fecha fin no puede ser anterior a la fecha inicio.", icon=":material/error:")
+                elif n_dias > MAX_DIAS_PERMISO: st.error(f"Máximo {MAX_DIAS_PERMISO} días.", icon=":material/error:")
+                else:
+                    ok, msg = crear_permiso(al["id"], fi.strftime("%Y-%m-%d"), ff.strftime("%Y-%m-%d"), mot_p, usuario)
+                    if ok: st.session_state.pop("jp_perm_det", None)
+                    _frag_ok_rerun(ok, msg, key="_jp_reg_aviso")
+        df_al_p = _safe_df(lambda: leer_df("SELECT id,fecha_inicio,fecha_fin,COALESCE(motivo,'') AS motivo,activo FROM permisos WHERE alumno_id=? ORDER BY fecha_inicio DESC LIMIT 6", (al["id"],)))
+        if not df_al_p.empty:
+            st.markdown("**Últimos permisos de este alumno**")
+            hs = hoy_str()
+            for _, r in df_al_p.iterrows():
+                pid_r, act_r, fi_s, ff_s = int(r["id"]), bool(r["activo"]), fmt_date(r["fecha_inicio"]), fmt_date(r["fecha_fin"])
+                est_p = "🚫 Anulado" if not act_r else ("🟢 En curso" if fi_s <= hs <= ff_s else ("⏳ Programado" if fi_s > hs else "✔️ Finalizado"))
+                with st.container(border=True):
+                    ca, cb = st.columns([3.5, 1.3])
+                    ca.markdown(f"**{fi_s} → {ff_s}** · {est_p}  \n{_esc(r['motivo'])}")
+                    if act_r and fi_s > hs:
+                        if st.session_state.get("_perm_al_anul_id") == pid_r:
+                            cb.caption("¿Anular?")
+                            cc1, cc2 = st.columns(2)
+                            if cc1.button("Sí, anular", key=f"pm_al_an_ok_{pid_r}", type="primary", use_container_width=True):
+                                st.session_state.pop("_perm_al_anul_id", None)
+                                _frag_ok_rerun(*eliminar_permiso(pid_r, usuario, "Anulado desde registro rápido"), key="_jp_reg_aviso")
+                            if cc2.button("Cancelar", key=f"pm_al_an_no_{pid_r}", use_container_width=True):
+                                st.session_state.pop("_perm_al_anul_id", None); st.rerun(scope="fragment")
+                        elif cb.button("Anular", key=f"pm_al_an_{pid_r}", icon=":material/cancel:", use_container_width=True):
+                            st.session_state["_perm_al_anul_id"] = pid_r; st.rerun(scope="fragment")
 @st.fragment
-def _render_historial_global_jp(usuario):
-    st.markdown("**Justificaciones previas vigentes (Hoy / Mañana / Pasado)**"); hoy_s, pas_s = hoy_str(), (ahora().date() + timedelta(days=2)).strftime("%Y-%m-%d")
-    df_vig = _safe_df(lambda: leer_df("SELECT jp.fecha_objetivo AS Fecha,a.dni AS DNI,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS Alumno,g.nombre AS Grado,s.nombre AS Seccion,t.nombre AS Turno,jp.motivo AS Motivo,CASE WHEN jp.aplicada=1 THEN 'Aplicada' WHEN jp.aplicada=-1 THEN 'Anulada' ELSE 'Pendiente' END AS Estado FROM justificaciones_previas jp JOIN alumnos a ON jp.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE jp.fecha_objetivo BETWEEN ? AND ? ORDER BY jp.fecha_objetivo,a.apellido_paterno", (to_date(hoy_s), to_date(pas_s))))
-    if df_vig.empty: st.info("Sin justificaciones previas para hoy, mañana o pasado mañana.", icon=":material/info:")
-    else: st.dataframe(df_vig, use_container_width=True, hide_index=True)
-    st.divider(); st.markdown("**Buscar en todos los tiempos**"); c1, c2 = st.columns([1, 2])
-    fe, ft = c1.selectbox("Filtrar por estado", ["Todas", "Pendientes", "Aplicadas", "Anuladas"], key="jp_filtro_estado"), c2.text_input("Buscar por DNI o apellido", key="jp_filtro_texto", placeholder="Ej: 12345678 o Quispe")
-    if st.button("Buscar Justificaciones", type="primary", use_container_width=True, icon=":material/search:"): st.session_state["_buscar_jp_hist"] = True
-    if st.session_state.get("_buscar_jp_hist"):
-        if fe == "Todas" and not ft.strip(): st.info("Selecciona un estado o escribe un nombre/DNI para buscar.", icon=":material/info:"); return
-        q, params = 'SELECT jp.fecha_objetivo AS Fecha,a.dni AS DNI,a.apellido_paterno||\' \'||COALESCE(a.apellido_materno,\'\')||\', \'||a.nombres AS Alumno,g.nombre AS Grado,s.nombre AS Seccion,t.nombre AS Turno,jp.motivo AS Motivo,CASE WHEN jp.aplicada=1 THEN \'Aplicada\' WHEN jp.aplicada=-1 THEN \'Anulada\' ELSE \'Pendiente\' END AS Estado,COALESCE(jp.creado_por,\'\') AS "Creado por" FROM justificaciones_previas jp JOIN alumnos a ON jp.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE 1=1', []
-        if fe in ("Pendientes", "Aplicadas", "Anuladas"): q += f" AND jp.aplicada={ {'Pendientes': 0, 'Aplicadas': 1, 'Anuladas': -1}[fe] }"
-        if ft.strip(): q += " AND (a.dni LIKE ? OR a.apellido_paterno LIKE ? OR a.apellido_materno LIKE ?)"; pat = "%" + ft.strip() + "%"; params += [pat, pat, pat]
-        try: df_all = leer_df(q + " ORDER BY jp.fecha_objetivo DESC,a.apellido_paterno LIMIT 500", params)
-        except Exception as e: log.warning("jp todas fallo: %s", e); st.error(f"Error consultando justificaciones: {e}", icon=":material/error:"); df_all = pd.DataFrame()
-        if df_all.empty: st.info("Sin justificaciones previas con esos filtros.", icon=":material/search_off:")
-        else: st.caption(f"**{len(df_all)}** justificaciones encontradas"); st.dataframe(df_all, use_container_width=True, hide_index=True)
-def _frag_permisos(usuario):
-    st.subheader("Permisos de inasistencia", icon=":material/event_available:"); st.caption(f"Permisos para días FUTUROS (desde mañana, máximo {MAX_DIAS_PERMISO} días)."); t1, t2 = st.tabs([":material/history: Historial global", ":material/add_circle: Registrar"])
-    with t1: _render_historial_global_perm(usuario)
-    with t2: _render_registrar_perm(usuario)
-@st.fragment
-def _render_registrar_perm(usuario):
-    _render_flash("_perm_aviso", banner=True)
-    al = _selec_al_modulo("perm_sel", "perm_al_sel_id", "perm_sel_btn", rerun_scope="fragment")
-    if not al: return
-    if (bloq := alumno_bloqueado(al["id"])): st.error("Este alumno está BLOQUEADO: " + (bloq.get("motivo") or ""), icon=":material/block:")
-    st.success(f"**{_nombre_completo(al)}** · DNI {al['dni']} · {al['grado']} {al['seccion']}", icon=":material/person:")
-    if st.button("Buscar otro alumno", key="perm_volver_buscar", icon=":material/arrow_back:"): st.session_state.pop("perm_al_sel_id", None); _reset_selector("perm_sel"); st.rerun(scope="fragment")
-    df_perm = _safe_df(lambda: leer_df('SELECT id,fecha_inicio AS Inicio,fecha_fin AS Fin,COALESCE(motivo,\'\') AS Motivo,CASE WHEN activo=1 THEN \'Activo\' ELSE \'Inactivo\' END AS Estado,COALESCE(creado_por,\'\') AS "Creado por" FROM permisos WHERE alumno_id=? ORDER BY fecha_inicio DESC', (al["id"],)))
-    if not df_perm.empty: st.markdown("**Permisos de este alumno**"); st.dataframe(df_perm, use_container_width=True, hide_index=True)
-    else: st.info("Sin permisos para este alumno.", icon=":material/info:")
-    st.divider(); st.markdown("**Registrar nuevo permiso**"); manana = ahora().date() + timedelta(days=1)
-    with st.form("form_permiso"):
-        c1, c2 = st.columns(2); fi, ff = c1.date_input("Fecha inicio", value=manana, min_value=manana, key="perm_fi"), c2.date_input("Fecha fin", value=manana, min_value=manana, key="perm_ff")
-        mot = st.text_area("Motivo (obligatorio)", key="perm_motivo", placeholder="Ej: Viaje familiar")
-        if st.form_submit_button("Registrar permiso", type="primary", icon=":material/save:", use_container_width=True):
-            if not mot.strip(): st.error("El motivo es obligatorio.", icon=":material/error:")
-            elif ff < fi: st.error("La fecha fin no puede ser anterior a la fecha inicio.", icon=":material/error:")
-            elif (ff - fi).days + 1 > MAX_DIAS_PERMISO: st.error(f"Máximo {MAX_DIAS_PERMISO} días.", icon=":material/error:")
-            else: _frag_ok_rerun(*crear_permiso(al["id"], fi.strftime("%Y-%m-%d"), ff.strftime("%Y-%m-%d"), mot.strip(), usuario), key="_perm_aviso")
-@st.fragment
-def _render_historial_global_perm(usuario):
-    st.markdown("**Permisos vigentes HOY**"); hs = to_date(hoy_str())
-    df_hoy = _safe_df(lambda: leer_df("SELECT p.fecha_inicio AS Inicio,p.fecha_fin AS Fin,a.dni AS DNI,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS Alumno,g.nombre AS Grado,s.nombre AS Seccion,t.nombre AS Turno,COALESCE(p.motivo,'') AS Motivo FROM permisos p JOIN alumnos a ON p.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE p.activo=1 AND p.fecha_inicio<=? AND p.fecha_fin>=? ORDER BY a.apellido_paterno", (hs, hs)))
-    if df_hoy.empty: st.info("Sin permisos vigentes hoy.", icon=":material/info:")
-    else: st.dataframe(df_hoy, use_container_width=True, hide_index=True)
-    st.divider(); st.markdown("**Buscar en todos los tiempos**"); c1, c2 = st.columns([1, 2])
-    fe, ft = c1.selectbox("Filtrar por estado", ["Todos", "Activos", "Inactivos"], key="perm_filtro_estado"), c2.text_input("Buscar por DNI o apellido", key="perm_filtro_texto", placeholder="Ej: 12345678")
-    if st.button("Buscar Permisos", type="primary", use_container_width=True, icon=":material/search:"): st.session_state["_buscar_perm_hist"] = True
-    if st.session_state.get("_buscar_perm_hist"):
-        if fe == "Todos" and not ft.strip(): st.info("Selecciona un estado o escribe un nombre/DNI para buscar.", icon=":material/info:"); return
-        q, params = "SELECT p.fecha_inicio AS Inicio,p.fecha_fin AS Fin,a.dni AS DNI,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS Alumno,g.nombre AS Grado,s.nombre AS Seccion,t.nombre AS Turno,COALESCE(p.motivo,'') AS Motivo,CASE WHEN p.activo=1 THEN 'Activo' ELSE 'Inactivo' END AS Estado FROM permisos p JOIN alumnos a ON p.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id JOIN turnos t ON s.turno_id=t.id WHERE 1=1", []
-        if fe == "Activos": q += " AND p.activo=1"
-        elif fe == "Inactivos": q += " AND p.activo=0"
-        if ft.strip(): q += " AND (a.dni LIKE ? OR a.apellido_paterno LIKE ? OR a.apellido_materno LIKE ?)"; pat = "%" + ft.strip() + "%"; params += [pat, pat, pat]
-        try: df_all = leer_df(q + " ORDER BY p.fecha_inicio DESC,a.apellido_paterno LIMIT 500", params)
-        except Exception as e: log.warning("perm todas fallo: %s", e); st.error(f"Error consultando permisos: {e}", icon=":material/error:"); df_all = pd.DataFrame()
-        if df_all.empty: st.info("Sin permisos con esos filtros.", icon=":material/search_off:")
-        else: st.caption(f"**{len(df_all)}** permisos encontrados"); st.dataframe(df_all, use_container_width=True, hide_index=True)
+def _frag_jp_vigentes_historial(usuario):
+    _render_flash("_jp_hist_aviso", banner=True)
+    st.markdown(_JP_MOVIL_CSS, unsafe_allow_html=True)
+    sub = st.radio("Vista", ["Vigentes Hoy y Próximos", "Buscar en Historial"], key="jp_vista_sub", horizontal=True, label_visibility="collapsed")
+    hoy_s, pas_s = hoy_str(), (ahora().date() + timedelta(days=2)).strftime("%Y-%m-%d")
+    if sub.startswith("Vigentes"):
+        st.markdown("**Justificaciones previas (Hoy / Mañana / Pasado)**")
+        df_vig = _safe_df(lambda: leer_df("SELECT jp.id,jp.fecha_objetivo,a.dni,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,g.nombre AS grado,s.nombre AS seccion,jp.motivo,jp.aplicada FROM justificaciones_previas jp JOIN alumnos a ON jp.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id WHERE jp.fecha_objetivo BETWEEN ? AND ? ORDER BY jp.fecha_objetivo,a.apellido_paterno", (to_date(hoy_s), to_date(pas_s))))
+        if df_vig.empty: st.info("Sin justificaciones previas para hoy, mañana o pasado mañana.", icon=":material/info:")
+        else:
+            for _, r in df_vig.iterrows():
+                jid, ap = int(r["id"]), int(r["aplicada"] or 0)
+                est_lbl = "✅ Aplicada" if ap == 1 else ("🚫 Anulada" if ap == -1 else "⏳ Pendiente")
+                with st.container(border=True):
+                    c1, c2 = st.columns([3.5, 1.3])
+                    c1.markdown(f"**{r['alumno']}** · {r['grado']} {r['seccion']}  \n📅 {fmt_date(r['fecha_objetivo'])} · {est_lbl} · {_esc(r['motivo'])}")
+                    if ap == 0:
+                        if st.session_state.get("_jp_g_anul_id") == jid:
+                            c2.caption("¿Anular?")
+                            b1, b2 = st.columns(2)
+                            if b1.button("Sí, anular", key=f"jp_g_ok_{jid}", type="primary", use_container_width=True):
+                                st.session_state.pop("_jp_g_anul_id", None)
+                                _frag_ok_rerun(*anular_justificacion_previa(jid, usuario, "Anulada desde lista vigente"), key="_jp_hist_aviso")
+                            if b2.button("Cancelar", key=f"jp_g_no_{jid}", use_container_width=True):
+                                st.session_state.pop("_jp_g_anul_id", None); st.rerun(scope="fragment")
+                        elif c2.button("Anular", key=f"jp_g_an_{jid}", icon=":material/cancel:", use_container_width=True):
+                            st.session_state["_jp_g_anul_id"] = jid; st.rerun(scope="fragment")
+                    elif ap == -1:
+                        if c2.button("Reactivar", key=f"jp_g_re_{jid}", icon=":material/restart_alt:", use_container_width=True):
+                            _frag_ok_rerun(*reactivar_justificacion_previa(jid, usuario), key="_jp_hist_aviso")
+        st.divider(); st.markdown("**Permisos vigentes hoy y próximos**")
+        df_perm = _safe_df(lambda: leer_df("SELECT p.id,p.fecha_inicio,p.fecha_fin,a.dni,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS alumno,g.nombre AS grado,s.nombre AS seccion,COALESCE(p.motivo,'') AS motivo FROM permisos p JOIN alumnos a ON p.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id WHERE p.activo=1 AND p.fecha_fin>=? ORDER BY p.fecha_inicio,a.apellido_paterno LIMIT 100", (to_date(hoy_s),)))
+        if df_perm.empty: st.info("Sin permisos vigentes o programados.", icon=":material/info:")
+        else:
+            for _, r in df_perm.iterrows():
+                pid_r, fi_s, ff_s = int(r["id"]), fmt_date(r["fecha_inicio"]), fmt_date(r["fecha_fin"])
+                etq = "🟢 Vigente hoy" if fi_s <= hoy_s <= ff_s else "⏳ Programado"
+                with st.container(border=True):
+                    c1, c2 = st.columns([3.5, 1.3])
+                    c1.markdown(f"**{r['alumno']}** · {r['grado']} {r['seccion']}  \n📆 {fi_s} → {ff_s} · {etq} · {_esc(r['motivo'])}")
+                    if fi_s > hoy_s:
+                        if st.session_state.get("_perm_g_anul_id") == pid_r:
+                            c2.caption("¿Anular?")
+                            b1, b2 = st.columns(2)
+                            if b1.button("Sí, anular", key=f"pm_g_ok_{pid_r}", type="primary", use_container_width=True):
+                                st.session_state.pop("_perm_g_anul_id", None)
+                                _frag_ok_rerun(*eliminar_permiso(pid_r, usuario, "Anulado desde lista vigente"), key="_jp_hist_aviso")
+                            if b2.button("Cancelar", key=f"pm_g_no_{pid_r}", use_container_width=True):
+                                st.session_state.pop("_perm_g_anul_id", None); st.rerun(scope="fragment")
+                        elif c2.button("Anular", key=f"pm_g_an_{pid_r}", icon=":material/cancel:", use_container_width=True):
+                            st.session_state["_perm_g_anul_id"] = pid_r; st.rerun(scope="fragment")
+    else:
+        c1, c2, c3 = st.columns([1.3, 1.2, 2])
+        tipo_h = c1.selectbox("Módulo", ["Justificaciones", "Permisos"], key="jp_hist_mod")
+        est_ops = ["Todas", "Pendientes", "Aplicadas", "Anuladas"] if tipo_h == "Justificaciones" else ["Todos", "Activos", "Inactivos"]
+        fe = c2.selectbox("Estado", est_ops, key="jp_hist_est")
+        ft = c3.text_input("DNI o apellido", key="jp_hist_txt", placeholder="Ej: 74105299 o Quispe")
+        if fe in ("Todas", "Todos") and not ft.strip():
+            st.caption("Elige un estado o escribe un DNI/apellido para consultar el historial.")
+        elif tipo_h == "Justificaciones":
+            q, params = 'SELECT jp.fecha_objetivo AS Fecha,a.dni AS DNI,a.apellido_paterno||\' \'||COALESCE(a.apellido_materno,\'\')||\', \'||a.nombres AS Alumno,g.nombre AS Grado,s.nombre AS Seccion,jp.motivo AS Motivo,CASE WHEN jp.aplicada=1 THEN \'Aplicada\' WHEN jp.aplicada=-1 THEN \'Anulada\' ELSE \'Pendiente\' END AS Estado,COALESCE(jp.creado_por,\'\') AS "Creado por" FROM justificaciones_previas jp JOIN alumnos a ON jp.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id WHERE 1=1', []
+            if fe in ("Pendientes", "Aplicadas", "Anuladas"): q += f" AND jp.aplicada={ {'Pendientes': 0, 'Aplicadas': 1, 'Anuladas': -1}[fe] }"
+            if ft.strip(): pat = "%" + ft.strip() + "%"; q += " AND (a.dni LIKE ? OR a.apellido_paterno LIKE ? OR a.apellido_materno LIKE ?)"; params += [pat, pat, pat]
+            df_all = _safe_df(lambda: leer_df(q + " ORDER BY jp.fecha_objetivo DESC,a.apellido_paterno LIMIT 300", params))
+            if df_all.empty: st.info("Sin resultados con esos filtros.", icon=":material/search_off:")
+            else: st.caption(f"**{len(df_all)}** registro(s)"); st.dataframe(df_all, use_container_width=True, hide_index=True)
+        else:
+            q, params = "SELECT p.fecha_inicio AS Inicio,p.fecha_fin AS Fin,a.dni AS DNI,a.apellido_paterno||' '||COALESCE(a.apellido_materno,'')||', '||a.nombres AS Alumno,g.nombre AS Grado,s.nombre AS Seccion,COALESCE(p.motivo,'') AS Motivo,CASE WHEN p.activo=1 THEN 'Activo' ELSE 'Anulado' END AS Estado FROM permisos p JOIN alumnos a ON p.alumno_id=a.id JOIN secciones s ON a.seccion_id=s.id JOIN grados g ON s.grado_id=g.id WHERE 1=1", []
+            if fe == "Activos": q += " AND p.activo=1"
+            elif fe == "Inactivos": q += " AND p.activo=0"
+            if ft.strip(): pat = "%" + ft.strip() + "%"; q += " AND (a.dni LIKE ? OR a.apellido_paterno LIKE ? OR a.apellido_materno LIKE ?)"; params += [pat, pat, pat]
+            df_all = _safe_df(lambda: leer_df(q + " ORDER BY p.fecha_inicio DESC,a.apellido_paterno LIMIT 300", params))
+            if df_all.empty: st.info("Sin resultados con esos filtros.", icon=":material/search_off:")
+            else: st.caption(f"**{len(df_all)}** registro(s)"); st.dataframe(df_all, use_container_width=True, hide_index=True)
 def vista_justificaciones_permisos():
     if not (u := _req_rol("Admin", "Direccion", "Auxiliar")): return
-    _hud("Justificaciones y Permisos", "Control preventivo de inasistencias y licencias futuras", icon="event_available", badge="AUTORIZACIONES")
-    t1, t2 = st.tabs([":material/fact_check: Justificación previa", ":material/event_available: Permisos"])
-    with t1: _frag_justificacion_previa(u)
-    with t2: _frag_permisos(u)
+    _hud("Justificaciones y Permisos", "Registro rápido móvil y control preventivo de inasistencias", icon="event_available", badge="AUTORIZACIONES")
+    hoy_d, pas_d = to_date(hoy_str()), to_date((ahora().date() + timedelta(days=2)).strftime("%Y-%m-%d"))
+    r1 = _cur_one("SELECT COUNT(*) AS n FROM justificaciones_previas WHERE aplicada=0 AND fecha_objetivo BETWEEN ? AND ?", (hoy_d, pas_d))
+    r2 = _cur_one("SELECT COUNT(*) AS n FROM permisos WHERE activo=1 AND fecha_inicio<=? AND fecha_fin>=?", (hoy_d, hoy_d))
+    r3 = _cur_one("SELECT COUNT(*) AS n FROM permisos WHERE activo=1 AND fecha_inicio>?", (hoy_d,))
+    _kpis([("Justif. Pendientes", r1["n"] if r1 else 0), ("Permisos Hoy", r2["n"] if r2 else 0), ("Permisos Próximos", r3["n"] if r3 else 0)])
+    t1, t2 = st.tabs([":material/bolt: Registrar Rápido", ":material/list_alt: Vigentes e Historial"])
+    with t1: _frag_jp_registro_rapido(u)
+    with t2: _frag_jp_vigentes_historial(u)
 def _bk_key_valida(clave):
     ek = os.environ.get("BACKUP_ADMIN_KEY", "").strip()
     if ek: return secrets.compare_digest(clave, ek)
@@ -3159,9 +3300,82 @@ def aplicar_estilos():
     except Exception as e: log.error(f"No se pudo cargar styles.css: {e}")
 def _ruta_escudo():
     base_dir = Path(__file__).resolve().parent
-    for p in (base_dir / "escudo.png", Path("escudo.png")):
+    for p in (base_dir / "escudo.png", base_dir / "assets" / "escudo.png", base_dir / "static" / "escudo.png", Path("escudo.png")):
         if p.exists(): return p
     return None
+def _parchar_streamlit_static(static_dir, esc_mtime=0.0):
+    try:
+        st_file = getattr(st, "__file__", None)
+        if not st_file: return False
+        st_static = Path(st_file).resolve().parent / "static"
+        idx_p = st_static / "index.html"
+        if not st_static.exists() or not idx_p.exists() or not os.access(st_static, os.W_OK): return False
+        fav_p, fav_bak = st_static / "favicon.png", st_static / "favicon.streamlit.bak.png"
+        if fav_p.exists() and not fav_bak.exists():
+            try: fav_bak.write_bytes(fav_p.read_bytes())
+            except Exception: pass
+        archivos = [
+            ("icon-192.png", "favicon.png"),
+            ("apple-touch-icon.png", "toece-apple-touch-icon.png"),
+            ("icon-192.png", "toece-icon-192.png"),
+            ("icon-512.png", "toece-icon-512.png"),
+            ("icon-maskable-512.png", "toece-icon-maskable-512.png"),
+        ]
+        for src_n, dst_n in archivos:
+            src_p, dst_p = static_dir / src_n, st_static / dst_n
+            if src_p.exists():
+                raw = src_p.read_bytes()
+                if not dst_p.exists() or dst_p.stat().st_mtime < esc_mtime or dst_p.read_bytes() != raw:
+                    dst_p.write_bytes(raw)
+        man_st = {
+            "id": "/",
+            "name": "Toeceyarina - I.E. Yarinacocha",
+            "short_name": "Toeceyarina",
+            "description": "Control de Asistencia y Tutoría TOE - I.E. Yarinacocha",
+            "start_url": "/",
+            "scope": "/",
+            "display": "standalone",
+            "orientation": "portrait",
+            "theme_color": "#E65100",
+            "background_color": "#0F172A",
+            "icons": [
+                {"src": "/toece-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                {"src": "/toece-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+                {"src": "/toece-icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+            ],
+        }
+        man_p, man_txt = st_static / "toece-manifest.json", json.dumps(man_st, ensure_ascii=False, indent=2)
+        if not man_p.exists() or man_p.read_text(encoding="utf-8") != man_txt:
+            man_p.write_text(man_txt, encoding="utf-8")
+        if os.access(idx_p, os.W_OK):
+            html_orig = idx_p.read_text(encoding="utf-8")
+            idx_bak = st_static / "index.streamlit.bak.html"
+            if not idx_bak.exists():
+                try: idx_bak.write_text(html_orig, encoding="utf-8")
+                except Exception: pass
+            html_new = re.sub(r"<title>.*?</title>", "<title>Toeceyarina - I.E. Yarinacocha</title>", html_orig, count=1, flags=re.S)
+            html_new = html_new.replace('href="./favicon.png"', 'href="./toece-icon-192.png"')
+            html_new = re.sub(r"<!-- toece-pwa -->.*?<!-- /toece-pwa -->", "", html_new, flags=re.S)
+            pwa_head = (
+                '<!-- toece-pwa -->'
+                '<link rel="manifest" href="./toece-manifest.json" data-ty-pwa="1" />'
+                '<link rel="apple-touch-icon" sizes="180x180" href="./toece-apple-touch-icon.png" data-ty-pwa="1" />'
+                '<link rel="icon" type="image/png" sizes="192x192" href="./toece-icon-192.png" data-ty-pwa="1" />'
+                '<meta name="theme-color" content="#E65100" />'
+                '<meta name="mobile-web-app-capable" content="yes" />'
+                '<meta name="apple-mobile-web-app-capable" content="yes" />'
+                '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />'
+                '<meta name="apple-mobile-web-app-title" content="Toeceyarina" />'
+                '<!-- /toece-pwa -->'
+            )
+            if "</head>" in html_new:
+                html_new = html_new.replace("</head>", pwa_head + "</head>", 1)
+            if html_new != html_orig:
+                idx_p.write_text(html_new, encoding="utf-8")
+        return True
+    except Exception as e:
+        log.warning(f"No se pudo parchar static nativo de Streamlit: {e}")
+        return False
 @st.cache_resource
 def _preparar_pwa_toeceyarina(mtime_key=0.0):
     esc_p = _ruta_escudo()
@@ -3213,10 +3427,11 @@ def _preparar_pwa_toeceyarina(mtime_key=0.0):
         man_txt = json.dumps(manifest_obj, ensure_ascii=False, indent=2)
         if not man_p.exists() or man_p.read_text(encoding="utf-8") != man_txt:
             man_p.write_text(man_txt, encoding="utf-8")
+        st_patched = _parchar_streamlit_static(static_dir, mtime_key)
         man_fb = dict(manifest_obj)
         man_fb["icons"] = [{"src": b64_map["icon-192.png"], "sizes": "192x192", "type": "image/png", "purpose": "any"}]
         man_fb_uri = "data:application/manifest+json;base64," + base64.b64encode(json.dumps(man_fb, ensure_ascii=False).encode("utf-8")).decode("ascii")
-        return {"apple": b64_map["apple-touch-icon.png"], "icon192": b64_map["icon-192.png"], "manifest_fallback": man_fb_uri}
+        return {"apple": b64_map["apple-touch-icon.png"], "icon192": b64_map["icon-192.png"], "manifest_fallback": man_fb_uri, "st_patched": st_patched}
     except Exception as e:
         log.warning(f"No se pudo preparar iconos PWA desde escudo.png: {e}")
         return None
@@ -3272,16 +3487,30 @@ function patchWin(p){{
     p.__tyPwaObs.observe(h,{{childList:true,subtree:true}});
   }}
   function tryStatic(idx){{
-    var urls=['/app/static/manifest.json','./app/static/manifest.json'];
+    var urls=['./toece-manifest.json','/toece-manifest.json','/app/static/manifest.json','./app/static/manifest.json'];
     if(idx>=urls.length)return;
     var url=urls[idx];
-    fetch(url,{{method:'HEAD',cache:'no-store'}}).then(function(r){{
-      if(r&&r.ok){{
-        var base=url.replace('/manifest.json','');
-        upLink('manifest',{{href:url}});
-        upLink('apple-touch-icon',{{sizes:'180x180',href:base+'/apple-touch-icon.png'}});
-        upLink('icon',{{type:'image/png',sizes:'192x192',href:base+'/icon-192.png'}});
-      }}else{{tryStatic(idx+1);}}
+    fetch(url,{{method:'GET',cache:'no-store'}}).then(function(r){{
+      if(!r||!r.ok)throw new Error('http');
+      var ct=(r.headers.get('content-type')||'').toLowerCase();
+      if(ct.indexOf('html')!==-1)throw new Error('html');
+      return r.text();
+    }}).then(function(txt){{
+      var j=JSON.parse(txt);
+      if(!j||!j.short_name)throw new Error('bad');
+      var isRoot=url.indexOf('toece-manifest.json')!==-1;
+      var base=url.replace(/\/?(toece-)?manifest\.json$/,'');
+      var pfx=base?(base+'/'):(url.charAt(0)==='/'?'/':'./');
+      upLink('manifest',{{href:url}});
+      if(isRoot){{
+        upLink('apple-touch-icon',{{sizes:'180x180',href:pfx+'toece-apple-touch-icon.png'}});
+        upLink('icon',{{type:'image/png',sizes:'192x192',href:pfx+'toece-icon-192.png'}});
+        upLink('shortcut icon',{{type:'image/png',href:pfx+'toece-icon-192.png'}});
+      }}else{{
+        upLink('apple-touch-icon',{{sizes:'180x180',href:pfx+'apple-touch-icon.png'}});
+        upLink('icon',{{type:'image/png',sizes:'192x192',href:pfx+'icon-192.png'}});
+        upLink('shortcut icon',{{type:'image/png',href:pfx+'icon-192.png'}});
+      }}
     }}).catch(function(){{tryStatic(idx+1);}});
   }}
   tryStatic(0);
