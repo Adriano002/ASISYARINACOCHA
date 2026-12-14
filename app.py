@@ -1,5 +1,5 @@
 # app.py - Toeceyarina: Sistema de Asistencia y Disciplina Escolar I.E. Yarinacocha (D.S. 021-2026-MINEDU)
-import hashlib, hmac, ipaddress, json, logging, os, re, secrets, tempfile, threading, time
+import base64, hashlib, hmac, ipaddress, json, logging, os, re, secrets, tempfile, threading, time
 from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from html import escape as _html_esc
@@ -1902,7 +1902,6 @@ def _puerta_escanear(usuario, fecha, scan_res=None, render_scanner=True, estado_
     for ev in eventos:
         st.info(f"Evento: **{ev['descripcion']}** — entrada {fmt_time(ev['hora_entrada'])} — {ev['turno']} — {ev['alcance']}", icon=":material/event:")
     if not ta: st.info("No hay ventanas activas en este momento.", icon=":material/schedule:"); return
-    st.caption("Ventanas activas: " + " | ".join([f"{t['turno']} ({t['ventana']})" for t in ta]))
     if "puerta_qr_mount" not in st.session_state: st.session_state["puerta_qr_mount"] = 0
     escaner_qr_continuo(key=f"puerta_qr_{st.session_state['puerta_qr_mount']}", scan_res=scan_res, render_scanner=render_scanner)
 def _pm_procesar_resultado(ok, tipo, msg, extra):
@@ -2062,22 +2061,20 @@ def vista_puerta():
     fecha = hoy_str()
     try: _control_faltas()
     except Exception as e: log.warning(f"No se pudieron procesar faltas: {e}")
-    _hud("Control de Puerta y Escáner TOE", f"Telemetría de ingreso en vivo · {hora_corta()}", icon="qr_code_scanner", badge=fecha)
-    _buscador_rapido_puerta()
+    _hud("Control de Puerta", f"Escáner en vivo · {hora_corta()}", icon="qr_code_scanner", badge=fecha)
     modos_disp = ["Asistencia", "Incidencia", "Consulta Perfil", "Manual (Asistencias)"]
-    modos_ui = {"Asistencia": ":green[:material/qr_code_scanner:] **Asistencia**", "Incidencia": ":red[:material/gavel:] **Incidencia**", "Consulta Perfil": ":blue[:material/badge:] **Consulta Perfil**", "Manual (Asistencias)": ":orange[:material/edit_note:] **Manual**"}
-    modos_desc = {"Asistencia": ("#22C55E", "rgba(34,197,94,0.14)", "MODO ACTIVO: ASISTENCIA — Escaneo de ingreso al colegio"), "Incidencia": ("#EF4444", "rgba(239,68,68,0.14)", "MODO ACTIVO: INCIDENCIA — Registro de faltas disciplinarias TOE"), "Consulta Perfil": ("#38BDF8", "rgba(56,189,248,0.14)", "MODO ACTIVO: CONSULTA PERFIL — Ficha completa del estudiante"), "Manual (Asistencias)": ("#F59E0B", "rgba(245,158,11,0.14)", "MODO ACTIVO: MANUAL — Marcado sin cámara por sección")}
-    st.markdown("""<style>[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[data-testid="stWidgetLabel"] p,.st-key-puerta_modo div[data-testid="stWidgetLabel"] p{font-size:1.05rem!important;font-weight:800!important;letter-spacing:.03em;text-transform:uppercase}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"],.st-key-puerta_modo div[role="radiogroup"]{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:10px!important;width:100%!important}@media (max-width:720px){[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"],.st-key-puerta_modo div[role="radiogroup"]{grid-template-columns:repeat(2,minmax(0,1fr))!important}}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label,.st-key-puerta_modo div[role="radiogroup"]>label{margin:0!important;padding:11px 12px!important;border-radius:10px!important;border:2px solid rgba(148,163,184,.3)!important;background:rgba(148,163,184,.06)!important;transition:all .15s ease!important;align-items:center!important;width:100%!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label p,.st-key-puerta_modo div[role="radiogroup"]>label p{font-size:1.1rem!important;font-weight:800!important;line-height:1.2!important;margin:0!important;display:flex!important;align-items:center!important;gap:6px!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label span[data-testid="stIconMaterial"],.st-key-puerta_modo div[role="radiogroup"]>label span[data-testid="stIconMaterial"]{font-size:1.45rem!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(1),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(1){border-color:rgba(34,197,94,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(2),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(2){border-color:rgba(239,68,68,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(3),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(3){border-color:rgba(56,189,248,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(4),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(4){border-color:rgba(245,158,11,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(1):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(1):has(input:checked){border-color:#22C55E!important;background:rgba(34,197,94,.2)!important;box-shadow:0 0 0 1px #22C55E}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(2):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(2):has(input:checked){border-color:#EF4444!important;background:rgba(239,68,68,.2)!important;box-shadow:0 0 0 1px #EF4444}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(3):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(3):has(input:checked){border-color:#38BDF8!important;background:rgba(56,189,248,.2)!important;box-shadow:0 0 0 1px #38BDF8}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(4):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(4):has(input:checked){border-color:#F59E0B!important;background:rgba(245,158,11,.2)!important;box-shadow:0 0 0 1px #F59E0B}.st-key-puerta_cam_activa label p{font-size:1.08rem!important;font-weight:800!important}</style>""", unsafe_allow_html=True)
+    modos_ui = {"Asistencia": ":green[:material/qr_code_scanner:] **Asistencia**", "Incidencia": ":red[:material/gavel:] **Incidencia**", "Consulta Perfil": ":blue[:material/badge:] **Perfil**", "Manual (Asistencias)": ":orange[:material/edit_note:] **Manual**"}
+    st.markdown("""<style>[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"],.st-key-puerta_modo div[role="radiogroup"]{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:8px!important;width:100%!important}@media (max-width:720px){[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"],.st-key-puerta_modo div[role="radiogroup"]{grid-template-columns:repeat(2,minmax(0,1fr))!important}}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label,.st-key-puerta_modo div[role="radiogroup"]>label{margin:0!important;padding:8px 10px!important;border-radius:10px!important;border:2px solid rgba(148,163,184,.3)!important;background:rgba(148,163,184,.06)!important;transition:all .15s ease!important;align-items:center!important;width:100%!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label p,.st-key-puerta_modo div[role="radiogroup"]>label p{font-size:1rem!important;font-weight:800!important;line-height:1.2!important;margin:0!important;display:flex!important;align-items:center!important;gap:6px!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label span[data-testid="stIconMaterial"],.st-key-puerta_modo div[role="radiogroup"]>label span[data-testid="stIconMaterial"]{font-size:1.3rem!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(1),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(1){border-color:rgba(34,197,94,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(2),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(2){border-color:rgba(239,68,68,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(3),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(3){border-color:rgba(56,189,248,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(4),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(4){border-color:rgba(245,158,11,.45)!important}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(1):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(1):has(input:checked){border-color:#22C55E!important;background:rgba(34,197,94,.2)!important;box-shadow:0 0 0 1px #22C55E}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(2):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(2):has(input:checked){border-color:#EF4444!important;background:rgba(239,68,68,.2)!important;box-shadow:0 0 0 1px #EF4444}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(3):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(3):has(input:checked){border-color:#38BDF8!important;background:rgba(56,189,248,.2)!important;box-shadow:0 0 0 1px #38BDF8}[data-testid="stElementContainer"]:has(.puerta-radio-hook)+[data-testid="stElementContainer"] div[role="radiogroup"]>label:nth-of-type(4):has(input:checked),.st-key-puerta_modo div[role="radiogroup"]>label:nth-of-type(4):has(input:checked){border-color:#F59E0B!important;background:rgba(245,158,11,.2)!important;box-shadow:0 0 0 1px #F59E0B}.st-key-puerta_cam_activa label p{font-size:1rem!important;font-weight:800!important}</style>""", unsafe_allow_html=True)
     if st.session_state.get("puerta_modo") not in modos_disp: st.session_state["puerta_modo"] = "Asistencia"
     with st.container(border=True):
         c_mod, c_sw = st.columns([5, 1]); c_mod.markdown('<span class="puerta-radio-hook"></span>', unsafe_allow_html=True)
-        modo = c_mod.radio("Elige el modo de operación", modos_disp, key="puerta_modo", horizontal=True, format_func=lambda m: modos_ui.get(m, m))
+        modo = c_mod.radio("Modo", modos_disp, key="puerta_modo", horizontal=True, label_visibility="collapsed", format_func=lambda m: modos_ui.get(m, m))
         cam_activa = c_sw.toggle("Cámara", value=True, key="puerta_cam_activa") if modo != "Manual (Asistencias)" else False
-        mc_col, mc_bg, mc_txt = modos_desc[modo]
-        st.markdown(f"<div style='margin-top:8px;padding:9px 14px;border-radius:8px;border-left:5px solid {mc_col};background:{mc_bg};font-size:1.04rem;font-weight:800;letter-spacing:.02em;'>{mc_txt}</div>", unsafe_allow_html=True)
     modo_ant = st.session_state.get("_ultimo_modo"); modo_cambio = (modo_ant is not None and modo_ant != modo)
     st.session_state["_ultimo_modo"], st.session_state["_ultimo_cam_activa"] = modo, cam_activa
     estado_asist = _puerta_estado_asistencia(fecha) if modo == "Asistencia" else None
+    if modo == "Asistencia" and estado_asist and estado_asist[0] and estado_asist[3]:
+        st.caption("Ventana activa: " + " | ".join([f"{t['turno']} ({t['ventana']})" for t in estado_asist[3]]))
     puede_cam = cam_activa and ((modo in ("Incidencia", "Consulta Perfil")) or (modo == "Asistencia" and bool(estado_asist and estado_asist[0] and estado_asist[3]) and not st.session_state.get("_qr_desbloqueo_exitoso")))
     with st.container():
         if puede_cam:
@@ -2090,6 +2087,7 @@ def vista_puerta():
             else: st.info("Cámara apagada. Activa el interruptor 'Cámara' para reanudar el escaneo.", icon=":material/videocam_off:")
         elif modo in ("Incidencia", "Consulta Perfil"): _escaner_toe_o_consulta(modo, cam_activa, usuario, scan_res=scan_res, render_scanner=False)
         else: _puerta_manual(usuario, fecha)
+    _buscador_rapido_puerta()
 def vista_bloqueados():
     if not (usuario := _req_rol("Admin", "Direccion", "Auxiliar")): return
     _hud("Control de Bloqueados", "Retención por asistencia / tardanzas acumuladas", icon="block", badge="ASISTENCIA")
@@ -3159,10 +3157,132 @@ def aplicar_estilos():
         if css: st.markdown(f"<style>{css}</style>", unsafe_allow_html=True)
         else: log.warning("styles.css no encontrado, usando estilos por defecto")
     except Exception as e: log.error(f"No se pudo cargar styles.css: {e}")
-def main():
-    st.set_page_config(page_title="Toeceyarina - I.E. Yarinacocha", page_icon="escudo.png", layout="wide", initial_sidebar_state="expanded")
+def _ruta_escudo():
+    base_dir = Path(__file__).resolve().parent
+    for p in (base_dir / "escudo.png", Path("escudo.png")):
+        if p.exists(): return p
+    return None
+@st.cache_resource
+def _preparar_pwa_toeceyarina(mtime_key=0.0):
+    esc_p = _ruta_escudo()
+    if not esc_p: return None
     try:
-        inicializar_bd(); aplicar_estilos(); _verificar_backup_por_tiempo()
+        from PIL import Image, ImageOps
+        base_dir = Path(__file__).resolve().parent
+        static_dir = base_dir / "static"
+        static_dir.mkdir(exist_ok=True)
+        with Image.open(esc_p) as im:
+            src = im.convert("RGBA")
+            def _render_icon(size, pad_pct, bg=(255, 255, 255, 255)):
+                canvas = Image.new("RGBA", (size, size), bg)
+                inner = max(16, int(size * (1.0 - 2.0 * pad_pct)))
+                fg = ImageOps.contain(src, (inner, inner), Image.LANCZOS)
+                canvas.paste(fg, ((size - fg.width) // 2, (size - fg.height) // 2), fg)
+                return canvas
+            specs = [
+                ("apple-touch-icon.png", 180, 0.10),
+                ("icon-192.png", 192, 0.06),
+                ("icon-512.png", 512, 0.06),
+                ("icon-maskable-512.png", 512, 0.16),
+            ]
+            b64_map = {}
+            for fname, sz, pad in specs:
+                out_p = static_dir / fname
+                if not out_p.exists() or out_p.stat().st_mtime < mtime_key:
+                    _render_icon(sz, pad).save(out_p, format="PNG", optimize=True)
+                if fname in ("apple-touch-icon.png", "icon-192.png"):
+                    b64_map[fname] = "data:image/png;base64," + base64.b64encode(out_p.read_bytes()).decode("ascii")
+        manifest_obj = {
+            "id": "/",
+            "name": "Toeceyarina - I.E. Yarinacocha",
+            "short_name": "Toeceyarina",
+            "description": "Control de Asistencia y Tutoría TOE - I.E. Yarinacocha",
+            "start_url": "/",
+            "scope": "/",
+            "display": "standalone",
+            "orientation": "portrait",
+            "theme_color": "#E65100",
+            "background_color": "#0F172A",
+            "icons": [
+                {"src": "/app/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                {"src": "/app/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+                {"src": "/app/static/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+            ],
+        }
+        man_p = static_dir / "manifest.json"
+        man_txt = json.dumps(manifest_obj, ensure_ascii=False, indent=2)
+        if not man_p.exists() or man_p.read_text(encoding="utf-8") != man_txt:
+            man_p.write_text(man_txt, encoding="utf-8")
+        man_fb = dict(manifest_obj)
+        man_fb["icons"] = [{"src": b64_map["icon-192.png"], "sizes": "192x192", "type": "image/png", "purpose": "any"}]
+        man_fb_uri = "data:application/manifest+json;base64," + base64.b64encode(json.dumps(man_fb, ensure_ascii=False).encode("utf-8")).decode("ascii")
+        return {"apple": b64_map["apple-touch-icon.png"], "icon192": b64_map["icon-192.png"], "manifest_fallback": man_fb_uri}
+    except Exception as e:
+        log.warning(f"No se pudo preparar iconos PWA desde escudo.png: {e}")
+        return None
+def _inyectar_meta_pwa():
+    if st.session_state.get("_pwa_meta_ok"): return
+    esc_p = _ruta_escudo()
+    if not esc_p: return
+    info = _preparar_pwa_toeceyarina(esc_p.stat().st_mtime)
+    if not info: return
+    st.session_state["_pwa_meta_ok"] = True
+    aj, ij, mj = json.dumps(info["apple"]), json.dumps(info["icon192"]), json.dumps(info["manifest_fallback"])
+    st.components.v1.html(f"""<script>(function(){{try{{
+var p=window.parent||window,d=p.document||document,h=d.head||d.getElementsByTagName('head')[0];
+if(!h)return;
+var appleHref={aj},iconHref={ij},manFb={mj};
+function upLink(rel,attrs){{
+  var q=h.querySelectorAll('link[rel="'+rel+'"][data-ty-pwa="1"]');
+  var el=q.length?q[0]:d.createElement('link');
+  el.setAttribute('rel',rel);el.setAttribute('data-ty-pwa','1');
+  Object.keys(attrs).forEach(function(k){{el.setAttribute(k,attrs[k]);}});
+  if(!el.parentNode)h.appendChild(el);
+}}
+function upMeta(name,content){{
+  var el=h.querySelector('meta[name="'+name+'"]');
+  if(!el){{el=d.createElement('meta');el.setAttribute('name',name);h.appendChild(el);}}
+  el.setAttribute('content',content);
+}}
+function stripCrowns(){{
+  var ls=h.querySelectorAll('link[rel*="icon"],link[rel="apple-touch-icon"],link[rel="manifest"]');
+  for(var i=0;i<ls.length;i++){{
+    var l=ls[i];
+    if(l.getAttribute('data-ty-pwa')==='1')continue;
+    var hr=(l.getAttribute('href')||'').toLowerCase();
+    if(!hr||hr.indexOf('favicon')!==-1||l.getAttribute('rel')==='apple-touch-icon'||l.getAttribute('rel')==='manifest'){{
+      if(l.parentNode)l.parentNode.removeChild(l);
+    }}
+  }}
+}}
+stripCrowns();
+upLink('apple-touch-icon',{{sizes:'180x180',href:appleHref}});
+upLink('icon',{{type:'image/png',sizes:'192x192',href:iconHref}});
+upLink('shortcut icon',{{type:'image/png',href:iconHref}});
+upMeta('theme-color','#E65100');
+upMeta('mobile-web-app-capable','yes');
+upMeta('apple-mobile-web-app-capable','yes');
+upMeta('apple-mobile-web-app-status-bar-style','black-translucent');
+upMeta('apple-mobile-web-app-title','Toeceyarina');
+if(!p.__tyPwaObs&&typeof MutationObserver!=='undefined'){{
+  p.__tyPwaObs=new MutationObserver(function(){{stripCrowns();}});
+  p.__tyPwaObs.observe(h,{{childList:true,subtree:true}});
+}}
+fetch('/app/static/manifest.json',{{method:'HEAD',cache:'no-store'}}).then(function(r){{
+  if(r&&r.ok){{
+    upLink('manifest',{{href:'/app/static/manifest.json'}});
+    upLink('apple-touch-icon',{{sizes:'180x180',href:'/app/static/apple-touch-icon.png'}});
+    upLink('icon',{{type:'image/png',sizes:'192x192',href:'/app/static/icon-192.png'}});
+  }}else{{
+    upLink('manifest',{{href:manFb}});
+  }}
+}}).catch(function(){{upLink('manifest',{{href:manFb}});}});
+}}catch(e){{}}}})();</script>""", height=0)
+def main():
+    _esc_p = _ruta_escudo()
+    st.set_page_config(page_title="Toeceyarina - I.E. Yarinacocha", page_icon=str(_esc_p) if _esc_p else ":material/school:", layout="wide", initial_sidebar_state="expanded")
+    try:
+        inicializar_bd(); aplicar_estilos(); _inyectar_meta_pwa(); _verificar_backup_por_tiempo()
         for qp in ("sesion", "ts"):
             if qp in st.query_params: del st.query_params[qp]
         if (cs := st.session_state.pop("_cookie_sync", None)): _emitir_cookie_js(*cs)
